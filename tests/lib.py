@@ -67,10 +67,14 @@ def container(name, image, port, *args, env=(), cmd=()):
     return full, here
 
 
+doors = set()
+
+
 def let_containers_reach(port):
     """A tunnel only listens on 127.0.0.1. On a Mac, containers get there anyway. On Linux, something has to pass it on."""
-    if not LINUX:
+    if not LINUX or port in doors:
         return
+    doors.add(port)
     gateway = docker("network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}").stdout.strip()
     door = socket.create_server((gateway, port))
 
