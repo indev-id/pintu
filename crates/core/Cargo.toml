@@ -1,0 +1,19 @@
+[package]
+name = "pintu-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What the pintu server, agent and client have in common."
+
+[dependencies]
+anyhow = "1.0.105"
+ed25519-dalek = "3"
+futures-util = "0.3.34"
+hex = "0.4.3"
+rand = "0.10"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11"
+tokio = { version = "1.55.0", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }

@@ -1,0 +1,14 @@
+target
+data
+docs
+demo
+tests
+deploy
+.git
+.github
+.claude
+**/__pycache__
+*.db
+*.db-*
+*.md
+assets

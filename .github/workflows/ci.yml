@@ -1,0 +1,77 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+  schedule:
+    - cron: "0 5 * * 1"   # new advisories appear without any commit
+
+# Actions are pinned, because a tag can be moved to other code. Dependabot updates them.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Check the web page and the installer
+        run: |
+          for f in web/*.js; do cp "$f" "$RUNNER_TEMP/m.mjs"; node --check "$RUNNER_TEMP/m.mjs"; done
+          sh -n install.sh && shellcheck -s sh install.sh
+
+  # Each against the real program: people (messages, codes and rules), record (recordings, with a real sshd),
+  # e2e (real databases and a real sshd), tls (encrypted connections to databases), install (a Debian with systemd).
+  live:
+    strategy:
+      fail-fast: false
+      matrix: { suite: [people, record, e2e, tls, install] }
+    runs-on: ubuntu-latest
+    env:
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGET
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools openssh-server
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { shared-key: live, save-if: "${{ matrix.suite == 'people' }}" }
+      # A static build, like the one people install.
+      - run: cargo build --locked --target $TARGET
+      - run: python3 tests/${{ matrix.suite }}.py ${{ matrix.suite == 'install' && '$PINTU_BIN' || '' }}
+        env: { PINTU_BIN: "${{ github.workspace }}/target/x86_64-unknown-linux-musl/debug/pintu" }
+      - name: The image of a release
+        if: matrix.suite == 'install'
+        run: |
+          mkdir dist && cp target/$TARGET/debug/pintu dist/pintu-linux-amd64
+          docker build -q --build-arg PROGRAM=ready -t ready .
+          docker run --rm ready --version
+
+  # The command line is also built alone, and that is all that Windows gets.
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub often has no free Mac and then fails the run. Pull requests can't merge without it, so main doesn't repeat it.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest", "macos-latest"]' || '["windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked --no-default-features
+      - run: cargo test --locked -p pintu-core -p pintu-client
+      - run: cargo run --locked --no-default-features -- --version
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo install --locked cargo-audit
+      - run: cargo audit

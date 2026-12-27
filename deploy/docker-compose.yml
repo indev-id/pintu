@@ -1,0 +1,38 @@
+# pintu with https, in one go. Point a domain at this machine first, and open the ports 80 and 443.
+#
+#   PINTU_DOMAIN=pintu.example.com docker compose up -d
+#   docker compose exec pintu pintu server setup-link
+
+services:
+  pintu:
+    image: indevid/pintu:latest
+    # build: ..            # or build it yourself
+    restart: unless-stopped
+    environment:
+      PINTU_URL: https://${PINTU_DOMAIN:?Say which domain, like PINTU_DOMAIN=pintu.example.com}
+      # Caddy below is on a network of Docker. From there, pintu believes who is asking.
+      PINTU_PROXY: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+    volumes:
+      - pintu:/data
+    healthcheck:
+      test: ["CMD", "pintu", "server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Gets the certificate by itself and passes everything on. pintu has no port of its own on this machine.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${PINTU_DOMAIN} --to pintu:3010
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - caddy:/data
+    depends_on: [pintu]
+
+volumes:
+  pintu:
+  caddy:

@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""People: messages with their own Slack, mail server and webhook, approval codes, rules, teams, projects and lost sign-ins. Needs no Docker."""
+import base64, csv, email, email.policy, hashlib, hmac, http.server, io, json, re, socketserver, subprocess, threading, time, traceback, urllib.parse
+from lib import *
+
+URL = f"http://127.0.0.1:{(PORT := free_port())}"
+PW = "a long enough password"
+DATA = TMP / "data"
+slack, mails, hooks, pages, lines, answers = [], [], [], [], [], {}
+designs = []  # of every mail: to whom, from whom, whether it brings exactly the pictures it shows, and which
+MEMBERS = {}
+STRANGER = set()
+
+
+class Fake(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        """The line that pintu opens to Slack: a very small WebSocket."""
+        key = base64.b64encode(hashlib.sha1((self.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.send_response(101); self.send_header("upgrade", "websocket"); self.send_header("connection", "Upgrade"); self.send_header("sec-websocket-accept", key); self.end_headers()
+        self.close_connection = True
+        self.say({"type": "hello"})
+        lines.append(self)
+        while (h := self.rfile.read(2)) and h[0] & 15 == 1:
+            n = h[1] & 127
+            n = int.from_bytes(self.rfile.read(2), "big") if n == 126 else n
+            mask, raw = self.rfile.read(4), self.rfile.read(n)
+            m = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(raw)))
+            answers[m["envelope_id"]] = m["payload"]
+        lines.remove(self)
+
+    def say(self, m):
+        raw = json.dumps(m).encode()
+        self.wfile.write(bytes([0x81]) + (bytes([len(raw)]) if len(raw) < 126 else b"\x7e" + len(raw).to_bytes(2, "big")) + raw); self.wfile.flush()
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["content-length"] or 0)).decode()
+        out = {"ok": True}
+        if self.path == "/hook":
+            hooks.append((dict(self.headers), body))
+        else:
+            f = {k: v[0] for k, v in urllib.parse.parse_qs(body).items()}
+            if self.path == "/apps.connections.open":
+                out = {"ok": True, "url": f"ws://127.0.0.1:{self.server.server_address[1]}/line?ticket=t1cket"} if self.headers["authorization"] == "Bearer xapp-test" else {"ok": False, "error": "invalid_auth"}
+            elif self.headers["authorization"] != "Bearer xoxb-test":
+                out = {"ok": False, "error": "invalid_auth"}
+            elif self.path == "/users.lookupByEmail":
+                out = {"ok": True, "user": {"id": MEMBERS[f["email"]]}} if f["email"] in MEMBERS else {"ok": False, "error": "users_not_found"}
+            elif self.path == "/users.info":
+                mail = next((m for m, i in MEMBERS.items() if i == f["user"]), "x@example.com")
+                out = {"ok": True, "user": {"is_stranger": f["user"] in STRANGER, "profile": {"email": mail}}}
+            else:
+                slack.append(f)
+        raw = json.dumps(out).encode()
+        self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(raw))); self.send_header("connection", "close"); self.end_headers(); self.wfile.write(raw)
+
+    def log_message(self, *a):
+        pass
+
+
+class Smtp(socketserver.StreamRequestHandler):
+    def handle(self):
+        say = lambda s: self.wfile.write(s.encode() + b"\r\n")
+        say("220 test"); to = ""
+        for line in self.rfile:
+            c = line.decode(errors="replace").strip(); up = c.upper()
+            if up.startswith("EHLO"):
+                say("250 test")
+            elif up.startswith("RCPT"):
+                to = re.search(r"<(.*)>", c)[1]; say("250 ok")
+            elif up == "DATA":
+                say("354 go"); data = b""
+                for l in self.rfile:
+                    if l == b".\r\n":
+                        break
+                    data += l
+                m = email.message_from_bytes(data, policy=email.policy.default)
+                mails.append((to, m["subject"], m.get_body(("plain",)).get_content()))
+                inside = {str(p["content-id"]).strip("<>"): p.get_content() for p in m.walk() if p.get_content_type() == "image/png"}
+                shown = set(re.findall(r'src="cid:([^"]+)"', m.get_body(("html",)).get_content())) if m.get_body(("html",)) else set()
+                designs.append((to, str(m["from"]), shown == set(inside) and all(b.startswith(b"\x89PNG") for b in inside.values()), sorted(shown)))
+                pages.extend(p.get_content() for p in [m.get_body(("html",))] if p); say("250 ok")
+            elif up == "QUIT":
+                return say("221 bye")
+            else:
+                say("250 ok")
+
+
+def listen(kind, handler):
+    s = kind(("127.0.0.1", 0), handler)
+    s.daemon_threads = True
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s.server_address[1]
+
+
+def dm(who, since=0):
+    return [m["text"] for m in slack[since:] if m.get("channel") == MEMBERS[f"{who}@example.com"]]
+
+
+def code_for(who, req):
+    return wait(lambda: next((re.search(r"Code: \*([\d ]+)\*", t)[1].replace(" ", "") for t in reversed(dm(who)) if "Code:" in t and f"/requests/{req}|" in t), None), 8)
+
+
+try:
+    fake, smtp = listen(http.server.ThreadingHTTPServer, Fake), listen(socketserver.ThreadingTCPServer, Smtp)
+    spawn([BIN, "server", "--data", DATA, "--listen", f"127.0.0.1:{PORT}"], "server", env={"PINTU_SLACK_API": f"http://127.0.0.1:{fake}"})
+    assert wait(lambda: urllib.request.urlopen(URL + "/health").status == 200)
+    admin = lambda *a: subprocess.run([BIN, "server", "--data", str(DATA), "--listen", f"127.0.0.1:{PORT}", *a], capture_output=True, text=True)
+    anna = Http(URL)
+    anna.post("/auth/setup", {"code": admin("setup-link").stdout.strip().split("#")[1], "email": "anna@example.com", "name": "Anna", "password": PW, "url": URL})
+    anna.enroll()
+    who = {"anna": anna}
+    for i, n in enumerate(["anna", "budi", "cici", "dewi", "eko"]):
+        MEMBERS[f"{n}@example.com"] = f"U{i}"
+
+    print("Settings and messages")
+    good = {"slack_token": "xoxb-test", "slack_channel": "#access", "slack_signing": "sign", "smtp_host": "127.0.0.1", "smtp_port": smtp, "smtp_security": "none", "smtp_from": "pintu@example.com", "webhook_url": f"http://127.0.0.1:{fake}/hook", "webhook_secret": "hooked"}
+    s, now = anna.get("/settings")
+    s, r = anna.put("/settings", {**now, **good})
+    ok("settings are saved", s == 200, r)
+    s, r = anna.get("/settings")
+    ok("secrets are never shown again", all(r[k] == "••••••••" for k in ("slack_token", "slack_signing", "webhook_secret")) and "xoxb-test" not in json.dumps(r), r)
+    s, r2 = anna.put("/settings", {**r, "site_name": "Example"})
+    ok("saving the dots keeps the secret", s == 200 and all(x["error"] is None for x in anna.post("/settings/test")[1]), anna.post("/settings/test")[1])
+    ok("a test reaches Slack, email and the webhook", len(mails) >= 1 and len(hooks) >= 1 and len(slack) >= 2)
+    raw = (DATA / "pintu.db").read_bytes() + (DATA / "pintu.db-wal").read_bytes()
+    ok("secrets are not readable in the database", b"xoxb-test" not in raw and b"hooked" not in raw)
+
+    links = {}
+    for n in ("budi", "cici", "dewi", "eko"):
+        s, r = anna.post("/invites", {"emails": [f"{n}@example.com"], "role": "member"})
+        r = r["invited"][0]
+        ok(f"{n} gets an invitation by email", r["sent"] and wait(lambda: any(t == f"{n}@example.com" and r["link"] in b for t, _, b in mails), 5), r)
+        h = who[n] = Http(URL)
+        assert h.post("/auth/join", {"token": r["link"].split("#")[1], "name": n.title(), "password": PW})[0] == 200
+        h.enroll()
+    budi, cici, dewi, eko = (who[n] for n in ("budi", "cici", "dewi", "eko"))
+    ids = {u["name"].lower(): u["id"] for u in anna.get("/users")[1]}
+    n0 = len(mails)
+    s, r = anna.post("/invites", {"emails": ["Gita@example.com", " hana@example.com", "budi@example.com", "gita@example.com"], "role": "member"})
+    ok("many people are invited at once, each with a link of their own", s == 200 and [x["email"] for x in r["invited"]] == ["gita@example.com", "hana@example.com"] and len({x["link"] for x in r["invited"]}) == 2 and all(x["sent"] for x in r["invited"]), r)
+    ok("each gets only their own", wait(lambda: len(mails) >= n0 + 2, 5) and all(any(t == x["email"] and x["link"] in b for t, _, b in mails[n0:]) for x in r["invited"]) and not any(t != x["email"] and x["link"] in b for t, _, b in mails[n0:] for x in r["invited"]))
+    ok("who is already here is named, not invited", r["here"] == ["budi@example.com"] and anna.post("/invites", {"emails": ["budi@example.com"], "role": "member"})[0] == 409, r)
+    s, r = anna.post("/invites", {"emails": ["ina@example.com", "not an address"], "role": "member"})
+    ok("one wrong address stops all, and says which", s == 400 and "not an address" in r["error"] and not any(i["email"] == "ina@example.com" for i in anna.get("/invites")[1]), r)
+    ok("only admins invite", budi.post("/invites", {"emails": ["x@example.com"], "role": "admin"})[0] == 403 and anna.post("/invites", {"emails": [], "role": "member"})[0] == 400)
+
+    # Something to ask for.
+    log = TMP / "app.log"; log.write_text("one\ntwo\n")
+    agent = [BIN, "agent", "--config", str(TMP / "agent.toml"), "--state", str(TMP / "agent")]
+    subprocess.run([*agent, "join", URL, "--name", "a1"], input=anna.post("/agents/token")[1]["token"], text=True, check=True, capture_output=True)
+    for x in (["--kind", "logs", "--name", "app-log", "--files", str(log)], ["--kind", "tcp", "--name", "web", "--address", f"127.0.0.1:{fake}"]):
+        subprocess.run([*agent, "add", *x], check=True, capture_output=True)
+    spawn([*agent, "run"], "agent")
+    res = wait(lambda: (lambda l: {x["name"]: x for x in l} if len(l) == 2 and all(x["online"] for x in l) else None)(anna.get("/resources")[1]))
+
+    def rule(name, steps, **more):
+        s, r = anna.post("/rules", {"name": name, "steps": steps, "max_minutes": 480, "permanent": False, "otp_use": True, "otp_approve": True, "codes": True, "is_default": False, **more})
+        assert s == 200, r
+        return next(x["id"] for x in anna.get("/rules")[1] if x["name"] == name)
+
+    def use(resource, rid, teams=()):
+        s, r = anna.put(f"/resources/{res[resource]['id']}", {"rules": {"*": rid}, "teams": list(teams)})
+        assert s == 200, r
+
+    def ask(h, resource="app-log", **more):
+        s, r = h.post("/requests", {"resource": res[resource]["id"], "level": res[resource]["levels"][0]["name"], "minutes": 60, "reason": "because", **more})
+        assert s == 200, r
+        return r["id"]
+
+    one = lambda n: {"kind": "user", "id": ids[n]}
+
+    print("\nCodes")
+    use("app-log", rule("Cici or Dewi", [{"mode": "any", "who": [one("cici"), one("dewi")]}]))
+    s, r = budi.get(f"/resources/{res['app-log']['id']}/deciders")
+    ok("before asking, they see who decides", s == 200 and [(x["mode"], sorted(p["email"] for w in x["who"] for p in w["people"])) for x in r["read"]["steps"]] == [("any", ["cici@example.com", "dewi@example.com"])] and r["read"]["possible"], r)
+    r = cici.get(f"/resources/{res['app-log']['id']}/deciders")[1]["read"]
+    ok("they don't count themselves", [p["name"] for w in r["steps"][0]["who"] for p in w["people"]] == ["Dewi"] and r["possible"], r)
+    use("app-log", rule("Cici and Dewi", [{"mode": "all", "who": [one("cici"), one("dewi")]}]))
+    ok("and learn when nobody could approve it for them", not cici.get(f"/resources/{res['app-log']['id']}/deciders")[1]["read"]["possible"] and budi.get(f"/resources/{res['app-log']['id']}/deciders")[1]["read"]["possible"])
+    use("app-log", next(x["id"] for x in anna.get("/rules")[1] if x["name"] == "Cici or Dewi"))
+    s, r = budi.post("/requests", {"resource": res["app-log"]["id"], "level": "read", "minutes": 60})
+    ok("a reason is not needed", s == 200 and budi.get(f"/requests/{r['id']}")[1]["reason"] == "" and wait(lambda: any("Reason: none given" in t for t in dm("cici", 0)), 5), r)
+    budi.post(f"/requests/{r['id']}/cancel")
+    n0 = len(slack); m0 = len(mails); h0 = len(hooks)
+    q = ask(budi, reason="look at <https://evil.example|this> *now*")
+    cc, dc = code_for("cici", q), code_for("dewi", q)
+    ok("every approver gets a code of their own, in Slack", cc and dc and cc != dc and re.fullmatch(r"\d{8}", cc), (cc, dc))
+    ok("and by email", wait(lambda: any(t == "cici@example.com" and cc in b.replace(" ", "") for t, _, b in mails[m0:]), 5), mails[m0:])
+    text = next(b for t, _, b in mails[m0:] if t == "cici@example.com" and "Code" in b)
+    ok("the mail alone is enough to decide: who, what, how long, why", all(x in text for x in ("Budi (budi@example.com)", "read on app-log, for 1 hour", "look at", f"Request {q}")), text)
+    ok("the code comes before the link, and nothing depends on that", text.index("Code:") < text.index("http://127") and "If you can reach pintu from here" in text, text)
+    ok("the subject doesn't show the code on a locked phone", not any(cc[:4] in s for _, s, _ in mails[m0:]))
+    page = next(p for p in pages if f"{cc[:4]} {cc[4:]}" in p)
+    ok("the mail shows who asks for what, with a logo, and brings its pictures along", any(t == "cici@example.com" and good and {"pintu@pintu", "logs@pintu"} == set(shown) for t, _, good, shown in designs), designs)
+    ok("a reason can't put a link or a picture into the mail", "&lt;https://evil" in page and "<https://evil" not in page, page)
+    time.sleep(0.5)
+    others = [m for m in slack[n0:] if m["channel"] not in ("U2", "U3")]
+    ok("nobody else sees a code: not the channel, the webhook or the one who asks", not any("Code:" in m["text"] or cc in m["text"].replace(" ", "") for m in others) and not any(cc in b or dc in b for _, b in hooks) and any(m["channel"] == "#access" for m in others), others)
+    ok("a reason can't fake a link in Slack", "<https://evil" not in "".join(m["text"] for m in slack[n0:]))
+    s, r = budi.get(f"/requests/{q}")
+    ok("the page of the request doesn't give the code away", cc not in json.dumps(r) and r["code"] is True, r)
+    ok("a wrong code does nothing", budi.post(f"/requests/{q}/code", {"code": "00000000"})[0] == 400)
+    ok("someone else can't use the code", eko.post(f"/requests/{q}/code", {"code": cc})[0] in (403, 404))
+    n1 = len(slack)
+    s, r = budi.post(f"/requests/{q}/code", {"code": f"{cc[:4]} {cc[4:]}"})
+    ok("the code counts as the yes of its approver", s == 200 and r["approved"] and budi.get(f"/requests/{q}")[1]["decisions"][0]["user"]["name"] == "Cici", r)
+    ok("the message names the command that works for a log, by Slack and by email", wait(lambda: any("`pintu logs app-log -f`" in t for t in dm("budi", n1)) and any(t == "budi@example.com" and "Connect with: pintu logs app-log -f" in b for t, _, b in mails[m0:]), 5), (dm("budi", n1), mails[-2:]))
+    ok("who hears that their code was used", wait(lambda: any("code" in t.lower() for t in dm("cici", n1)), 5), dm("cici", n1))
+    at, sig, body = (lambda h: ({k.lower(): v for k, v in h[0].items()}["x-pintu-time"], {k.lower(): v for k, v in h[0].items()}["x-pintu-signature"], h[1]))(hooks[-1])
+    ok("the webhook is signed", len(hooks) > h0 and sig == hmac.new(b"hooked", f"{at}.{body}".encode(), hashlib.sha256).hexdigest())
+    q = ask(cici)
+    codes = [budi.post(f"/requests/{q}/code", {"code": "1" * 8})[0]] + [cici.post(f"/requests/{q}/code", {"code": f"{i:08d}"})[0] for i in range(6)]
+    late = cici.post(f"/requests/{q}/code", {"code": code_for("dewi", q)})
+    ok("after five wrong codes not even the right one works", codes[-1] in (400, 403, 429) and late[0] != 200, (codes, late))
+    ok("but the approver still can", dewi.post(f"/requests/{q}/approve", {})[1].get("status") == "approved")
+    use("app-log", rule("No codes", [{"mode": "any", "who": [one("cici")]}], codes=False))
+    n1 = len(slack); q = ask(budi)
+    ok("a rule can do without codes", wait(lambda: dm("cici", n1), 5) and "Code:" not in "".join(dm("cici", n1)) and budi.post(f"/requests/{q}/code", {"code": "12345678"})[0] in (400, 403), dm("cici", n1))
+
+    print("\nRules and decisions")
+    ok("only approvers can decide", eko.post(f"/requests/{q}/approve", {})[0] in (403, 404) and budi.post(f"/requests/{q}/approve", {})[0] == 403)
+    n1 = len(slack)
+    s, r = cici.post(f"/requests/{q}/deny", {"note": "not today"})
+    ok("one no ends it, and the reason arrives", s == 200 and budi.get(f"/requests/{q}")[1]["status"] == "denied" and wait(lambda: any("not today" in t for t in dm("budi", n1)), 5), r)
+    ok("nobody can approve it afterwards", cici.post(f"/requests/{q}/approve", {})[0] >= 400 and not budi.get("/grants")[1][1:])
+    q = ask(budi)
+    ok("the one who asked can take it back, nobody else", cici.post(f"/requests/{q}/cancel")[0] in (403, 404) and budi.post(f"/requests/{q}/cancel")[0] == 200 and budi.get(f"/requests/{q}")[1]["status"] == "cancelled")
+    use("web", rule("Cici and Dewi, then an admin", [{"mode": "all", "who": [one("cici"), one("dewi")]}, {"mode": "any", "who": [{"kind": "admins", "id": 0}]}]))
+    q = ask(eko, "web")
+    ok("the second level waits for the first", anna.post(f"/requests/{q}/approve", {})[0] >= 400 and not any(x["id"] == q for x in anna.get("/requests?scope=todo")[1]))
+    s, r = cici.post(f"/requests/{q}/approve", {})
+    ok("with \"and\" one yes is not enough", s == 200 and r["status"] == "pending" and r["waiting_for"] == ["Dewi"], r)
+    ok("nobody counts twice", cici.post(f"/requests/{q}/approve", {})[0] >= 400)
+    n1 = len(slack)
+    s, r = eko.post(f"/requests/{q}/code", {"code": code_for("dewi", q)})
+    ok("a code and a click can be mixed", s == 200 and not r["approved"] and eko.get(f"/requests/{q}")[1]["waiting_for"] == ["an admin"], (r, eko.get(f"/requests/{q}")[1]["waiting_for"]))
+    ok("then the next level is asked", wait(lambda: any("Code:" in t for t in dm("anna", n1)), 5))
+    ok("and the last yes gives access", anna.post(f"/requests/{q}/approve", {})[1]["status"] == "approved" and wait(lambda: any(g["resource"]["name"] == "web" for g in eko.get("/grants")[1]), 3))
+    s, r = cici.post("/requests", {"resource": res["web"]["id"], "level": "connect", "minutes": 60, "reason": "x"})
+    ok("pintu says so when nobody could approve", s == 400 and "Nobody can approve" in r["error"], r)
+
+    print("\nTeams")
+    s, r = anna.post("/teams", {"name": "Backend", "members": [ids["budi"]]})
+    team = anna.get("/teams")[1][0]["id"]
+    use("web", rule("Backend lead", [{"mode": "any", "who": [{"kind": "team", "id": team}]}]), [team])
+    names = lambda h: {x["name"] for x in h.get("/resources")[1]}
+    ok("only the team sees it", "web" in names(budi) and "web" not in names(cici))
+    s, r = cici.post("/requests", {"resource": res["web"]["id"], "level": "connect", "minutes": 60, "reason": "x"})
+    ok("and only the team can ask", s >= 400 and not any(x["resource"]["name"] == "web" for x in cici.get("/requests?scope=mine")[1]), (s, r))
+    ok("the refusal doesn't say that it exists", (s, r) == cici.post("/requests", {"resource": 9999, "level": "connect", "minutes": 60, "reason": "x"}), (s, r))
+    s, r = anna.delete(f"/teams/{team}")
+    ok("a team that a rule needs can't be removed by accident", s == 409 and "still needs" in r["error"], (s, r))
+
+    print("\nProjects")
+    ok("members can't make one", budi.post("/projects", {"name": "Mine"})[0] == 403)
+    s, r = anna.post("/projects", {"name": "Shop", "note": "Checkout and payments"})
+    shop = r["id"]
+    ok("an admin can, once with each name", s == 200 and anna.post("/projects", {"name": "shop"})[0] == 409, r)
+    log_id, web_id = res["app-log"]["id"], res["web"]["id"]
+    ok("a level must exist", anna.put(f"/projects/{shop}/resources", {"resources": [{"id": log_id, "level": "write", "minutes": 60}]})[0] == 400)
+    s, r = anna.put(f"/projects/{shop}/resources", {"resources": [{"id": log_id, "level": "read", "minutes": 120}, {"id": web_id}]})
+    ok("what is in a project is only for the people in it", s == 200 and "app-log" not in names(eko) and eko.post("/requests", {"resource": log_id, "level": "read", "minutes": 60, "reason": "x"})[0] == 400 and eko.get(f"/resources/{log_id}/deciders")[0] == 404, names(eko))
+    ok("whoever already has access keeps seeing it, but can't ask for more", "app-log" in names(cici) and not next(x for x in cici.get("/resources")[1] if x["name"] == "app-log")["ask"] and cici.post("/requests", {"resource": log_id, "level": "read", "minutes": 60, "reason": "x"})[0] == 400)
+    ok("others don't hear of the project", cici.get("/projects")[1] == [] and cici.get(f"/projects/{shop}")[0] == 404)
+    n1 = len(slack)
+    s, r = anna.post(f"/projects/{shop}/members", {"users": [ids["eko"], ids["anna"]]})
+    mine = lambda h: [g for g in h.get("/grants")[1] if g["status"] == "active" and g["project"] == "Shop"]
+    g = mine(eko)
+    ok("someone who is added gets the starter access right away", s == 200 and len(g) == 1 and g[0]["level"] == "read" and g[0]["otp"] and g[0]["given_by"] == "Anna" and 119 < (g[0]["expires_at"] - g[0]["created_at"]) / 60000 < 121, g)
+    ok("and sees the rest, to ask for it", {"app-log", "web"} <= names(eko) and [p["name"] for x in eko.get("/resources")[1] if x["name"] == "web" for p in x["projects"]] == ["Shop"])
+    ok("and hears about it", wait(lambda: any("project Shop" in t and "read on app-log" in t and "web" in t for t in dm("eko", n1)), 5), dm("eko", n1))
+    ok("but an admin gives nothing to themselves", mine(anna) == [])
+    anna.post(f"/projects/{shop}/members", {"users": [ids["eko"], ids["budi"]]})
+    ok("adding someone twice gives nothing twice", len(mine(eko)) == 1)
+    p = budi.get(f"/projects/{shop}")[1]
+    ok("colleagues see names, not addresses or progress", {m["name"] for m in p["members"]} == {"Anna", "Budi", "Eko"} and not any("email" in m or "progress" in m for m in p["members"] if not m["me"]) and p["invites"] == [], p["members"])
+    ok("members change nothing", budi.post(f"/projects/{shop}/members", {"users": [ids["cici"]]})[0] == 403 and budi.delete(f"/projects/{shop}/members/{ids['eko']}")[0] == 403 and budi.put(f"/projects/{shop}/resources", {"resources": []})[0] == 403 and budi.delete(f"/projects/{shop}")[0] == 403)
+
+    def join(by, n, project):
+        MEMBERS[f"{n}@example.com"] = f"U{len(MEMBERS)}"
+        s, r = by.post("/invites", {"emails": [f"{n}@example.com"], "role": "member", "project": project})
+        assert s == 200, r
+        return r["invited"][0]["link"].split("#")[1]
+
+    def accept(token, n):
+        h = who[n] = Http(URL)
+        s, r = h.post("/auth/join", {"token": token, "name": n.title(), "password": PW})
+        assert s == 200, r
+        h.enroll()
+        return h
+    token = join(anna, "fajar", shop)
+    ok("an invitation can be for a project", Http(URL).post("/auth/join/look", {"token": token})[1]["project"] == "Shop" and [i["email"] for i in anna.get(f"/projects/{shop}")[1]["invites"]] == ["fajar@example.com"] and any("project Shop" in b for t, _, b in mails if t == "fajar@example.com"))
+    fajar = accept(token, "fajar")
+    ok("then the first day starts with access", len(mine(fajar)) == 1 and "app-log" in names(fajar) and fajar.get("/progress")[1] == {"two_factor": True, "computer": False, "used": False}, mine(fajar))
+    anna.put(f"/users/{ids['dewi']}", {"role": "admin"})
+    token = join(dewi, "gita", shop)
+    anna.put(f"/users/{ids['dewi']}", {"role": "member"})
+    ok("a link stops working when the one who made it is no admin anymore", Http(URL).post("/auth/join", {"token": token, "name": "Gita", "password": PW})[0] == 400 and Http(URL).post("/auth/join/look", {"token": token})[0] == 400 and not any(i["email"] == "gita@example.com" for i in anna.get("/invites")[1]))
+    gita = accept(join(anna, "gita", None), "gita")
+    q = ask(eko, "web")
+    ok("requests can be narrowed to a project", {x["resource"]["name"] for x in anna.get(f"/requests/history?project={shop}")[1]["list"]} == {"app-log", "web"} and anna.get("/requests/history?project=999")[1]["list"] == [])
+    s, r = anna.post("/grants", {"user_id": ids["eko"], "resource": web_id, "level": "connect", "minutes": 60})
+    s, r = anna.delete(f"/projects/{shop}/members/{ids['eko']}")
+    left = [g["resource"]["name"] for g in eko.get("/grants")[1] if g["status"] == "active" and g["resource"]["name"] == "app-log"]
+    ok("someone who leaves loses what came with it", s == 200 and mine(eko) == [] and not left and "app-log" not in names(eko), (r, left, names(eko)))
+    ok("but keeps what an admin gave them by hand", "web" in names(eko))
+    ok("a request that still waited ends too", eko.get(f"/requests/{q}")[1]["status"] == "cancelled")
+    ok("other access stays unless you say so", any(g["resource"]["name"] == "web" and g["status"] == "active" for g in eko.get("/grants")[1]))
+    anna.post(f"/projects/{shop}/members", {"users": [ids["eko"]]}); anna.delete(f"/projects/{shop}/members/{ids['eko']}?all=true")
+    ok("and goes when you do", not any(g["status"] == "active" and g["resource"]["name"] in ("web", "app-log") for g in eko.get("/grants")[1]))
+    s, r = anna.put(f"/projects/{shop}/resources", {"resources": [{"id": web_id}]})
+    ok("so does what is taken out of the project", s == 200 and mine(fajar) == [])
+    ok("removing the project opens it up again", anna.delete(f"/projects/{shop}")[0] == 200 and "app-log" in names(cici) and "web" not in names(cici) and anna.get("/projects")[1] == [])
+
+    print("\nAsking from Slack")
+
+    def slash(text, user="U1", secret="sign", at=None):
+        b = urllib.parse.urlencode({"text": text, "user_id": user, "command": "/pintu"}).encode()
+        t = str(at or int(time.time()))
+        return Http(URL).call("POST", "/api/slack/command", b, headers={"content-type": "application/x-www-form-urlencoded", "sec-fetch-site": None, "x-slack-request-timestamp": t, "x-slack-signature": "v0=" + hmac.new(secret.encode(), f"v0:{t}:".encode() + b, hashlib.sha256).hexdigest()})
+
+    use("app-log", next(x["id"] for x in anna.get("/rules")[1] if x["name"] == "Cici or Dewi"))
+    ok("a wrong signature is refused", slash("list", secret="other")[0] == 401 and slash("list", at=int(time.time()) - 900)[0] == 401)
+    s, r = slash("list")
+    ok("/pintu list shows what there is", s == 200 and "app-log" in r["text"], r)
+    s, r = slash("request app-log read 1h checkout is slow")
+    q = max(x["id"] for x in budi.get("/requests?scope=mine")[1])
+    ok("/pintu request asks", budi.get(f"/requests/{q}")[1]["via"] == "slack" and budi.get(f"/requests/{q}")[1]["reason"] == "checkout is slow", r)
+    s, r = slash(f"code {q} {code_for('cici', q)}")
+    ok("/pintu code enters a code", budi.get(f"/requests/{q}")[1]["status"] == "approved", r)
+    STRANGER.add("U1")
+    s, r = slash("list")
+    ok("guests from another company can't", "app-log" not in r["text"], r)
+    ok("neither can someone pintu doesn't know", "app-log" not in slash("list", user="U9")[1]["text"])
+
+    print("\nSlack, when it can't reach pintu")
+    STRANGER.clear()
+
+    def typed(text, user="U1"):
+        n = f"e{len(answers)}"
+        lines[-1].say({"type": "slash_commands", "envelope_id": n, "accepts_response_payload": True, "payload": {"command": "/pintu", "text": text, "user_id": user}})
+        return wait(lambda: answers.get(n), 5)
+
+    now = anna.get("/settings")[1]
+    anna.put("/settings", {**now, "slack_signing": "", "slack_app_token": "xapp-wrong"})
+    ok("a wrong app token shows in the test", any(x["channel"] == "Slack command /pintu" and "invalid_auth" in (x["error"] or "") for x in anna.post("/settings/test")[1]))
+    ok("without the signing secret nobody can call in", slash("list", secret="")[0] == 401)
+    anna.put("/settings", {**now, "slack_signing": "", "slack_app_token": "xapp-test"})
+    ok("pintu calls Slack by itself", wait(lambda: lines, 8))
+    ok("the app token is never shown again", anna.get("/settings")[1]["slack_app_token"] == "••••••••")
+    r = typed("list")
+    ok("/pintu list works over that line", r and "app-log" in r["text"] and r["response_type"] == "ephemeral", r)
+    n1 = len(slack)
+    r = typed("request app-log read 30m look again")
+    q = max(x["id"] for x in budi.get("/requests?scope=mine")[1])
+    ok("so does asking", r and f"request {q}" in r["text"], r)
+    r = typed(f"code {q} {code_for('dewi', q)}")
+    ok("and the code of someone who never opened pintu", r and "Approved" in r["text"] and budi.get(f"/requests/{q}")[1]["status"] == "approved", r)
+    ok("a stranger gets nothing there either", "app-log" not in typed("list", user="U9")["text"])
+    old = lines[-1]
+    old.say({"type": "disconnect", "reason": "refresh_requested"})
+    ok("when Slack hangs up, pintu calls again", wait(lambda: lines and lines[-1] is not old, 8) and "app-log" in typed("list")["text"])
+    ok("the ticket is in no log", "t1cket" not in (TMP / "server.log").read_text())
+    anna.put("/settings", {**now, "slack_app_token": ""})
+    ok("without the token pintu hangs up", wait(lambda: not lines, 10))
+
+    print("\nIn a terminal")
+    import pty
+    HOME = TMP / "home"
+    login = subprocess.Popen([BIN, "login", URL], stdout=subprocess.PIPE, text=True, env={**os.environ, "PINTU_HOME": str(HOME), "PINTU_NO_BROWSER": "1"})
+    eko.post("/cli/confirm", {"code": next(l.split()[1] for l in iter(login.stdout.readline, "") if l.startswith("Enter"))}); login.wait(15)
+    pid, tty = pty.fork()
+    if pid == 0:
+        os.execve(BIN, [BIN, "request", "app-log", "--for", "30m", "--reason", "x"], {**os.environ, "PINTU_HOME": str(HOME)})
+    screen = [""]
+
+    def until(what):
+        while what not in screen[0]:
+            screen[0] += os.read(tty, 4096).decode()
+        seen, screen[0] = screen[0], screen[0].split(what, 1)[1]
+        return seen
+
+    first = until("Code, or nothing")
+    q = max(x["id"] for x in eko.get("/requests?scope=mine")[1])
+    ok("pintu request says whom to ask", "Cici or Dewi" in first and "Ask them for it" in first, first)
+    os.write(tty, b"11111111\n")
+    ok("a wrong code can be typed again", "not right" in until("Code, or nothing"))
+    os.write(tty, code_for("cici", q).encode() + b"\n")
+    ok("the right one opens the way", "You have access" in until("pintu logs app-log"))
+    os.waitpid(pid, 0)
+    g = next(g for g in eko.get("/grants")[1] if g["status"] == "active" and g["resource"]["name"] == "app-log")
+    ok("an admin takes it away again", anna.post(f"/grants/{g['id']}/revoke")[0] == 200)
+
+    print("\nNo way to send a code")
+    anna.put("/settings", {**now, "slack_token": "", "smtp_host": ""})
+    q = ask(eko)
+    ok("then nobody is asked for one", eko.get(f"/requests/{q}")[1]["code"] is False)
+    eko.post(f"/requests/{q}/cancel")
+    anna.put("/settings", {**now, "slack_token": "xoxb-test", "smtp_host": "127.0.0.1"})
+
+    print("\nLost phones and passwords")
+    h = Http(URL)
+    login = lambda h, n, **m: h.post("/auth/login", {"email": f"{n}@example.com", "password": PW, **m})
+    ok("a password alone doesn't sign in", login(h, "budi")[1]["code"] == "otp" and h.get("/users")[0] == 401)
+    rec = budi.recovery[0]
+    ok("a recovery code does, once", login(h, "budi", otp=rec)[0] == 200 and login(Http(URL), "budi", otp=rec)[0] == 403)
+    s, r = budi.post("/access", {"grant_id": next(g["id"] for g in budi.get("/grants")[1] if g["status"] == "active")}, otp=budi.recovery[1])
+    ok("a recovery code opens no server", s == 403, r)
+    n0 = len(mails)
+    s, r = anna.post(f"/users/{ids['eko']}/reset")
+    ok("a new link goes to its owner, and the admin doesn't see it", s == 200 and r == {"sent": True, "email": "eko@example.com"} and any(t == "eko@example.com" and "/join#" in b and "Anna" in b for t, _, b in mails[n0:]), r)
+    reset = next(re.search(r"/join#(\S+)", b)[1] for t, _, b in mails[n0:] if t == "eko@example.com")
+    ok("it is listed until it is used", [(i["email"], i["reset"], i["by"]) for i in anna.get("/invites")[1] if i["reset"]] == [("eko@example.com", True, "Anna")])
+    ok("the old password still works until it is used, then everything is new", eko.get("/requests?scope=mine")[0] == 200)
+    fresh = Http(URL)
+    s, r = fresh.post("/auth/join", {"token": reset, "name": "Eko", "password": "another long password"})
+    ok("then the old sign-ins are out", s == 200 and eko.get("/requests?scope=mine")[0] == 401 and login(Http(URL), "eko")[0] in (400, 401, 403) and fresh.get("/resources")[1].get("code") == "enroll", r)
+    fresh.enroll()
+    r = admin("reset-password", "anna@example.com")
+    ok("the server's own command line can help the last admin", r.returncode == 0 and "/join#" in r.stdout, r.stderr)
+    s, r = anna.put(f"/users/{ids['anna']}", {"role": "member"})
+    ok("the last admin can't step down", s == 409 and "only admin" in r["error"], (s, r))
+    bad = [login(Http(URL), "dewi", otp=f"{i:06d}")[0] for i in range(12)]
+    ok("guessing is slowed down", 429 in bad, bad)
+
+    # Metrics and history: right numbers, and nobody sees more than they should. Eko was signed out above.
+    s, m = anna.get("/metrics?days=30&tz=-420")
+    r = anna.get("/requests?scope=all")[1]
+    kept = [x for x in r if x["status"] != "cancelled"]
+    asked = sum(sum(v) for v in m["requests"].values())
+    ok("the metrics count every request, except the ones that were taken back", s == 200 and 0 < asked == len(kept) < len(r) and sum(m["requests"]["approved"]) == sum(x["status"] == "approved" for x in r) and sum(m["requests"]["denied"]) == sum(x["status"] == "denied" for x in r), (asked, len(r), m["requests"]))
+    ok("all of it today, as the last day", len(m["requests"]["approved"]) == 30 and sum(m["requests"]["approved"][:-1]) == 0 and m["before"]["requests"] == 0, m["requests"])
+    ok("who decides, and how fast", any(d["name"].startswith("Cici") and d["yes"] > 0 and d["took"] >= 0 for d in m["deciders"]), m["deciders"])
+    ok("an agent that is away is pointed out", all(any(a["what"] == "agent" and a["name"] == x["name"] for a in m["attention"]) for x in anna.get("/agents")[1] if not x["online"]), m["attention"])
+    ok("members can't see the metrics", budi.get("/metrics")[0] == 403 and Http(URL).get("/metrics")[0] == 401)
+    mine = budi.get("/activity?days=30")[1]
+    ok("only what they did themselves", sum(sum(v) for v in mine["requests"].values()) == sum(x["status"] != "cancelled" for x in budi.get("/requests?scope=mine")[1]) and budi.get(f"/activity?user={ids['cici']}")[0] == 404, mine["requests"])
+    ok("a resource that isn't there", budi.get("/activity?resource=9999")[0] == 404)
+    s, h = anna.get("/requests/history")
+    ok("the history has everything, the newest first", s == 200 and [x["id"] for x in h["list"]] == sorted((x["id"] for x in r), reverse=True)[:50], h["more"])
+    can = {x["id"] for x in budi.get("/requests?scope=all")[1]}
+    b = budi.get("/requests/history")[1]["list"]
+    ok("a member's history is as narrow as the list", {x["id"] for x in b} == set(sorted(can, reverse=True)[:50]) and len(b) < len(r), (len(b), len(r)))
+    some = anna.get(f"/requests/history?user={ids['budi']}&status=approved")[1]["list"]
+    ok("it can be narrowed down", some and all(x["user"]["id"] == ids["budi"] and x["status"] == "approved" for x in some))
+    ok("a % in the search is just a %", anna.get("/requests/history?q=%25%25%25")[1]["list"] == [])
+    ok("page by page", [x["id"] for x in anna.get(f"/requests/history?before={h['list'][1]['id']}")[1]["list"]][:1] == [h["list"][2]["id"]])
+    s, text = anna.get("/requests/history.csv")
+    ok("as a file for a spreadsheet", s == 200 and text.startswith("request,asked_at,") and len(list(csv.reader(io.StringIO(text)))) == len(r) + 1, text[:300])
+    ok("without the ones that others may not see", len(list(csv.reader(io.StringIO(budi.get("/requests/history.csv")[1])))) == len(can) + 1)
+    ok("the audit log is whole", anna.get("/audit/verify")[1]["ok"])
+    log = anna.get("/audit?about=project")[1]
+    ok("the audit log can be narrowed to a subject, a person and a time", log and all(l["action"].startswith("project.") for l in log) and all(l["by"] == ids["dewi"] or l["about"]["user"]["id"] == ids["dewi"] for l in anna.get(f"/audit?user={ids['dewi']}")[1]) and anna.get(f"/audit?from={int(time.time() * 1000) + 60000}")[1] == [])
+    lines = anna.get(f"/audit?resource={res['app-log']['id']}")[1]
+    ok("a line says who it is about, and what", lines and all(l["about"]["resource"]["name"] == "app-log" for l in lines) and any(l["action"] == "request.approve" and l["about"]["user"]["id"] != l["by"] and l["about"]["level"] == "read" and l["about"]["request"] for l in lines), lines[:3])
+    ok("also by project", all(l["about"]["project"]["id"] == shop for l in anna.get(f"/audit?project={shop}")[1]) and anna.get(f"/audit?project={shop}")[1])
+    print("\nWhat one person alone can do")
+    anna.put(f"/users/{ids['dewi']}", {"role": "admin"})
+    told = lambda name, what, since: wait(lambda: any(what in t for t in dm(name, since)), 5)
+    n1 = len(slack)
+    s, made = anna.post("/rules", {"name": "Nobody at all", "steps": [], "max_minutes": 60, "permanent": False, "otp_use": True, "otp_approve": True, "codes": True, "is_default": False})
+    ok("a new rule is told to the other admins, not to whoever made it", s == 200 and told("dewi", "Nobody at all", n1) and not any("Nobody at all" in t for t in dm("anna", n1)), (s, made))
+    n1 = len(slack)
+    s, r = anna.put(f"/resources/{web_id}", {"rules": {"*": next(x["id"] for x in anna.get("/rules")[1] if x["name"] == "Nobody at all")}, "teams": []})
+    ok("so is a change of who decides about something", s == 200 and told("dewi", "web", n1), (s, r))
+    n1, old = len(slack), anna.get("/settings")[1]
+    s, r = anna.put("/settings", {"slack_token": "", "smtp_host": ""})
+    ok("turning messages off is told the old way first", s == 200 and told("dewi", "settings", n1), (s, r))
+    ok("the audit log says what changed, without secrets", any(l["action"] == "settings" and "removed" in l["text"] and "xoxb" not in l["text"] for l in anna.get("/audit?about=settings")[1]))
+    s, r = anna.post(f"/users/{ids['eko']}/reset")
+    ok("without a way to send it, the admin gets the link", s == 200 and not r["sent"] and "/join#" in r["link"], r)
+    ok("and can take it back", anna.delete(f"/invites/{next(i['id'] for i in anna.get('/invites')[1] if i['reset'])}")[0] == 200 and Http(URL).post("/auth/join/look", {"token": r["link"].split("#")[1]})[0] == 400)
+    anna.put("/settings", {"slack_token": "xoxb-test", "smtp_host": "127.0.0.1"})
+
+    # Whoever has a stolen sign-in keeps a ticket from before the owner set up the app, to replace it later.
+    s, r = anna.post("/invites", {"emails": ["hana@example.com"], "role": "member"})
+    hana = Http(URL); hana.post("/auth/join", {"token": r["invited"][0]["link"].split("#")[1], "name": "Hana", "password": PW})
+    kept = hana.post("/auth/2fa")[1]
+    hana.enroll()
+    s, r = hana.post("/auth/2fa/confirm", {"ticket": kept["ticket"], "otp": totp(kept["secret"])})
+    ok("an old ticket can't replace an authenticator app", s == 400 and "meantime" in r["error"], (s, r))
+    n0 = len(mails)
+    bad = [Http(URL).post("/auth/login", {"email": "hana@example.com", "password": PW, "otp": "000000"})[0] for _ in range(3)]
+    ok("the owner hears about wrong one-time codes", bad == [403] * 3 and wait(lambda: any(t == "hana@example.com" and "one-time codes" in x for t, x, _ in mails[n0:]), 5), bad)
+    ok("and they are in the audit log", sum(l["action"] == "otp.failed" and l["who"] == "Hana" for l in anna.get("/audit?about=otp")[1]) == 3)
+    far = lambda i, h, n: h.post("/auth/login", {"email": f"{n}@example.com", "password": "wrong password here"}, headers={"x-forwarded-for": f"203.0.113.{i}"})
+    tries = [far(1, Http(URL), "gita")[0] for _ in range(11)]
+    ok("guessing from one place doesn't lock the owner out elsewhere", tries[-1] == 429 and far(2, Http(URL), "gita")[0] == 400, tries)
+
+    n2 = len(anna.get("/requests?scope=todo")[1])
+    ok("the number on the page is the number of requests that wait", anna.get("/me")[1]["todo"] == n2, (anna.get("/me")[1]["todo"], n2))
+    s, r = anna.post("/teams", {"name": "Gate", "members": [ids["cici"]]}); gate = next(t["id"] for t in anna.get("/teams")[1] if t["name"] == "Gate")
+    use("web", rule("The gate", [{"mode": "any", "who": [{"kind": "team", "id": gate}]}]))
+    q = ask(budi, "web")
+    n1 = len(slack)
+    anna.put(f"/teams/{gate}", {"name": "Gate", "members": [ids["fajar"]] if "fajar" in ids else [ids["eko"]]})
+    ok("when a team changes, the new people are asked", budi.get(f"/requests/{q}")[1]["status"] == "pending" and cici.post(f"/requests/{q}/approve", {})[0] >= 400)
+    anna.put(f"/teams/{gate}", {"name": "Gate", "members": []})
+    r = budi.get(f"/requests/{q}")[1]
+    ok("when nobody is left who could approve, it ends and says so", r["status"] == "cancelled" and told("budi", "nobody is left", n1), r["status"])
+    v = anna.get("/audit/verify")[1]
+    ok("the check names the last line, to compare it later", v["ok"] and v["lines"] > 50 and len(v["last"]) >= 16, v)
+    ok("and knows no codes or secrets", not any(x in json.dumps(anna.get("/audit")[1]) for x in (cc, "xoxb-test", rec, PW)))
+    many = [budi.post("/requests", {"resource": 9999, "level": "x", "minutes": 60, "reason": "x"})[0] for _ in range(32)]
+    ok("nobody can flood the others with requests", many[0] == 400 and many[-1] == 429, many)
+except Exception:
+    ok("the test runs through", False, traceback.format_exc())
+finally:
+    done()

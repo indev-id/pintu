@@ -1,0 +1,5 @@
+#!/bin/sh
+# Only looks as if it restarts something.
+printf 'Stopping the shop ... '; sleep 1; printf '\033[32mdone\033[0m\n'
+for p in 10 25 40 60 80 100; do printf '\rStarting %3s%%' $p; sleep 0.4; done
+printf '\nThe shop is \033[32mrunning\033[0m on port 8080\n'

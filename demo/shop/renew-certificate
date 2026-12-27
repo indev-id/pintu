@@ -1,0 +1,7 @@
+#!/bin/sh
+# Asks for a password, to see that a recording doesn't have it.
+stty -echo; printf 'Password of the certificate: '
+read -r password; stty echo; echo
+[ -n "$password" ] || { echo 'No password, nothing changed'; exit 1; }
+printf 'Asking for a new certificate ... '; sleep 2; printf '\033[32mdone\033[0m\n'
+echo 'shop.example.com is good for another 90 days'

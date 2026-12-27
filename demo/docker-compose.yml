@@ -1,0 +1,101 @@
+# Try pintu with some things to get access to. Only for looking around: the passwords are in here for everyone to read.
+#
+#   docker compose -f demo/docker-compose.yml up --build -d --wait
+#
+# See demo/README.md for who can sign in and what to try.
+
+name: pintu-demo
+
+x-tools: &tools
+  # No image name: both services build it, and Docker can't give one name to two builds at once.
+  build: { context: .., target: demo, args: { PROFILE: quick, JOBS: "${JOBS:-4}" } }
+
+# Asked often while it starts, and once a minute after that, so an idle demo stays idle. Needs Docker 25 or newer.
+x-often: &often { interval: 1m, timeout: 10s, retries: 3, start_period: 3m, start_interval: 2s }
+
+services:
+  pintu:
+    build: { context: .., args: { PROFILE: quick, JOBS: "${JOBS:-4}" } }
+    image: pintu-demo
+    environment:
+      PINTU_URL: http://localhost:3910
+    ports: ["127.0.0.1:3910:3010"]
+    volumes: ["pintu:/data"]
+    healthcheck: { <<: *often, test: ["CMD", "pintu", "server", "healthcheck"] }
+
+  # Catches every mail, so you can read the codes: http://localhost:3926
+  mail:
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:3926:8025"]
+
+  # Makes the people, rules and requests, once. Then it serves the guide, http://localhost:3927, and keeps two people busy.
+  seed:
+    <<: *tools
+    user: "65532:65532"
+    init: true
+    command: sh -c "python3 -u /demo/seed.py && exec python3 -u /demo/guide.py"
+    ports: ["127.0.0.1:3927:3927"]
+    environment: { PYTHONPATH: /tests, PYTHONDONTWRITEBYTECODE: "1" }
+    volumes: ["pintu:/data", "shared:/shared", ".:/demo:ro", "../tests:/tests:ro"]
+    depends_on:
+      pintu: { condition: service_healthy }
+    healthcheck: { <<: *often, test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3927/codes"] }
+
+  # A Linux server with sshd, some logs, and the agents, which also guard the databases.
+  web-1:
+    <<: *tools
+    hostname: web-1
+    command: sh /demo/web-1.sh
+    volumes: ["agent:/data", "shared:/shared", ".:/demo:ro"]
+    depends_on:
+      pintu: { condition: service_healthy }
+      orders-db: { condition: service_healthy }
+      catalog: { condition: service_healthy }
+      sessions: { condition: service_healthy }
+      billing-db: { condition: service_healthy }
+      shop-db: { condition: service_healthy }
+      cache: { condition: service_healthy }
+
+  orders-db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_PASSWORD: demo-root, POSTGRES_DB: orders }
+    volumes: ["./postgres:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { <<: *often, test: ["CMD", "pg_isready", "-h", "127.0.0.1"] }
+
+  catalog:
+    image: mongo:7
+    environment: { MONGO_INITDB_ROOT_USERNAME: root, MONGO_INITDB_ROOT_PASSWORD: demo-root, MONGO_INITDB_DATABASE: catalog }
+    volumes: ["./mongo:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { <<: *often, test: ["CMD", "mongosh", "--quiet", "mongodb://pintu_admin:demo-pintu@127.0.0.1/admin", "--eval", "1"] }
+
+  sessions:
+    image: redis:7-alpine
+    command: redis-server --requirepass demo-root
+    healthcheck: { <<: *often, test: ["CMD", "redis-cli", "-a", "demo-root", "ping"] }
+
+  # The databases below get little memory, because nobody works hard here.
+  billing-db:
+    image: mysql:8.4
+    environment: { MYSQL_ROOT_PASSWORD: demo-root, MYSQL_DATABASE: billing }
+    command: --performance-schema=OFF --skip-log-bin --mysqlx=OFF --innodb-buffer-pool-size=32M --max-connections=40
+    volumes: ["./mysql:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { <<: *often, test: ["CMD", "mysqladmin", "ping", "-h127.0.0.1", "-upintu_admin", "-pdemo-pintu", "--silent"] }
+
+  shop-db:
+    image: mariadb:11
+    environment: { MARIADB_ROOT_PASSWORD: demo-root, MARIADB_DATABASE: shop }
+    command: --innodb-buffer-pool-size=32M --max-connections=40
+    # Also without the tunnel, to show what "direct" does.
+    ports: ["127.0.0.1:3913:3306"]
+    volumes: ["./mariadb:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { <<: *often, test: ["CMD", "mariadb-admin", "ping", "-h127.0.0.1", "-upintu_admin", "-pdemo-pintu", "--silent"] }
+
+  cache:
+    image: valkey/valkey:8-alpine
+    command: valkey-server --requirepass demo-root
+    healthcheck: { <<: *often, test: ["CMD", "valkey-cli", "-a", "demo-root", "ping"] }
+
+volumes:
+  pintu:
+  agent:
+  shared:

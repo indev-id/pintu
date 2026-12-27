@@ -1,0 +1,25 @@
+# The agent, for databases that run in Docker. Put it in the network of your databases.
+#
+#   docker compose -f agent-compose.yml run --rm agent agent join https://pintu.example.com --name docker-1
+#   docker compose -f agent-compose.yml run --rm agent agent add
+#   docker compose -f agent-compose.yml up -d
+
+services:
+  agent:
+    image: indevid/pintu:latest
+    restart: unless-stopped
+    command: agent run
+    volumes:
+      - pintu-agent:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [databases]
+
+networks:
+  databases:
+    external: true
+    name: ${DATABASE_NETWORK:?Say which network your databases are in. docker network ls shows them}
+
+volumes:
+  pintu-agent:

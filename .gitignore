@@ -1,0 +1,8 @@
+/target
+/data
+/dist
+*.db
+*.db-*
+__pycache__
+.DS_Store
+/.claude

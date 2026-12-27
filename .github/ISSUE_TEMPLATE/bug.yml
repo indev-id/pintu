@@ -1,0 +1,55 @@
+name: Bug
+description: Something doesn't work
+labels: [bug, needs triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us. **Issues are public:** remove addresses, host names, user names, passwords, codes and tokens first.
+        Can someone get access who shouldn't? Then [report it privately](https://github.com/indev-id/pintu/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      description: What you did, step by step.
+    validations: { required: true }
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options: [Web page or server, Agent, Command line, Installer, Not sure]
+    validations: { required: true }
+  - type: input
+    id: target
+    attributes:
+      label: What was the access for?
+      description: With its version, if it matters
+      placeholder: PostgreSQL 17
+  - type: textarea
+    id: output
+    attributes:
+      label: Logs
+      description: From `sudo journalctl -u pintu`, `sudo journalctl -u pintu-agent` or `docker logs`, if they say something about it.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From `pintu --version`
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes:
+      label: Where does that part run?
+      options: [Docker, Linux with systemd, macOS, Windows, Something else]
+    validations: { required: true }
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+      description: Only if it's about how something looks or reacts

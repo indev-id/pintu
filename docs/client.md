@@ -1,0 +1,73 @@
+# The command line
+
+```bash
+pintu login https://pintu.example.com
+```
+
+It shows a code that you confirm in the browser. The sign-in lasts a week and is kept in `~/.config/pintu`, where only
+you can read it.
+
+## Ask
+
+```bash
+pintu list
+pintu request orders-db write --for 2h --reason "Order 4711 has the wrong amount" --wait
+pintu code 42 12345678         # an approver told you their code
+```
+
+The reason is optional. `--wait` stays until someone decided. `pintu requests` shows yours, and the ones that wait for you.
+
+## Databases and ports
+
+```bash
+pintu connect orders-db
+```
+
+opens the database on `127.0.0.1` and shows the port, user and password. The port is the usual one plus 10000, so
+PostgreSQL is 15432. It stays the same, so you can save it in DBeaver, TablePlus or Compass and only paste the new
+password. Everything ends when you press Ctrl-C.
+
+To start a program with it:
+
+```bash
+pintu connect orders-db -- psql
+pintu connect shop-db -- mysql -h 127.0.0.1 -P {port} -u {user} {database}
+pintu connect cache -- redis-cli -p {port} --user {user}
+```
+
+These find the password in their environment. `{url}` and `{password}` work too, but then everyone on the same computer
+can see the password while the program runs. Any other program finds `PINTU_URL`, `PINTU_PORT`, `PINTU_USER`, `PINTU_PASSWORD` and
+`PINTU_DATABASE` in its environment.
+
+### Without a terminal
+
+Some databases can be reached without the tunnel. For those, the web page has it all: choose **Connect**, then **Make an account
+now**, and paste the address, user and password into your program. The password is shown once. The account is deleted when its time is
+over, or when you end it on the start page.
+
+Whoever runs the agent turns this on for a database with [`direct`](agent.md#more-settings).
+
+## Servers
+
+```bash
+pintu ssh deploy@web-1
+pintu ssh deploy@web-1 uptime
+pintu ssh deploy@web-1 --tunnel     # for scp, sftp or another program
+```
+
+The key is made for this one time, on your computer, and deleted afterwards.
+
+Some servers are [recorded](recordings.md). You see that when you ask and when you connect, and you find your own recordings
+on the web page.
+
+## Logs
+
+```bash
+pintu logs nginx-logs                    # which files there are, or the only one
+pintu logs nginx-logs access.log -f
+```
+
+## In scripts
+
+`pintu connect NAME --json` prints one line of JSON and keeps the tunnel open. `PINTU_OTP` gives the one-time code, and
+`PINTU_HOME` is another folder for the sign-in. Let programs that run all the time keep their own account: pintu is for people.

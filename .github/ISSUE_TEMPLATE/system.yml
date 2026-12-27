@@ -1,0 +1,23 @@
+name: New database, server or messenger
+description: Something pintu should give access to, or a service it should send messages with
+labels: [system, needs triage]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: What is it?
+      placeholder: ClickHouse
+    validations: { required: true }
+  - type: textarea
+    id: docs
+    attributes:
+      label: How does it work?
+      description: For a database, a link to how it creates and removes users helps us most. Any port already works without accounts, as a [plain port](https://github.com/indev-id/pintu/blob/main/docs/agent.md).
+    validations: { required: true }
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to help?
+      options:
+        - label: I can test it
+        - label: I'd like to build it, with some guidance
