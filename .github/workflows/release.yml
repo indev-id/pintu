@@ -34,23 +34,30 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, name: pintu-linux-amd64 }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, name: pintu-linux-arm64 }
-          - { target: x86_64-apple-darwin, os: macos-latest, name: pintu-darwin-amd64 }
-          - { target: aarch64-apple-darwin, os: macos-latest, name: pintu-darwin-arm64 }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, name: pintu-windows-amd64.exe, options: --no-default-features }
+          - { name: linux-amd64, os: ubuntu-latest, builds: "x86_64-unknown-linux-musl=pintu-linux-amd64" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, builds: "aarch64-unknown-linux-musl=pintu-linux-arm64" }
+          # Both on one Mac, because GitHub often has none free and then cancels the release.
+          - { name: darwin, os: macos-latest, builds: "aarch64-apple-darwin=pintu-darwin-arm64 x86_64-apple-darwin=pintu-darwin-amd64" }
+          - { name: windows, os: windows-latest, builds: "x86_64-pc-windows-msvc=pintu-windows-amd64.exe", options: --no-default-features }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
-      - if: contains(matrix.target, 'musl')
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }} ${{ matrix.options }}
-      # install.sh and the server rely on these names.
-      - run: mkdir out && cp target/${{ matrix.target }}/release/pintu${{ contains(matrix.name, '.exe') && '.exe' || '' }} out/${{ matrix.name }}
+      # install.sh and the server rely on the names in out/.
+      - run: |
+          mkdir out
+          for build in ${{ matrix.builds }}; do
+            target=${build%=*} name=${build#*=}
+            rustup target add "$target"
+            cargo build --release --locked --target "$target" ${{ matrix.options }}
+            case "$name" in *.exe) made=pintu.exe ;; *) made=pintu ;; esac
+            cp "target/$target/release/$made" "out/$name"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "${{ matrix.name }}", path: out/* }
+        with: { name: "pintu-${{ matrix.name }}", path: out/* }
 
   publish:
     needs: binaries
@@ -62,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { path: dist, merge-multiple: true }
+        with: { path: dist, pattern: pintu-*, merge-multiple: true }
       - run: cd dist && for f in pintu-*; do sha256sum "$f" > "$f.sha256"; done
       # Signed proof that these files were built here, from this commit.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -70,6 +77,8 @@ jobs:
       - name: Take the notes from the changelog
         run: |
           awk -v v="## ${GITHUB_REF_NAME#v}" '$0 == v {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          # The empty line ends the list above it.
+          echo >> notes.md
           echo "pintu is at 0.x: details can still change, and nobody outside has checked its [security](https://github.com/indev-id/pintu/blob/main/SECURITY.md) yet." >> notes.md
       - run: gh release create "$GITHUB_REF_NAME" dist/* --title "pintu ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
         env: { GH_TOKEN: "${{ github.token }}" }
