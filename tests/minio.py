@@ -3,12 +3,25 @@
 import concurrent.futures, re, traceback
 from lib import *
 
-# Silo carries on where MinIO stopped, and speaks the same language. The command mc comes from the image of MinIO.
-IMAGES = {"minio": "minio/minio:RELEASE.2025-09-07T16-13-09Z", "silo": "pgsty/silo:RELEASE.2026-12-26T00-00-00Z"}
+# Silo carries on where MinIO stopped, and speaks the same language. MinIO took its images away, but the programs are still
+# on its page at GitHub. So its last one goes into the image of Silo, which also has the command mc.
+SILO, LAST = "pgsty/silo:RELEASE.2026-12-26T00-00-00Z", "RELEASE.2025-09-07T16-13-09Z"
+SUMS = {"amd64": "7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f", "arm64": "5c83cd2cf151717ba0243f73e1c7802ff36e272b67144bdd7f1f7d684fd6f03d"}
+
+
+def image(kind):
+    if kind == "silo":
+        return SILO
+    name, cpu = f"pintu-test-minio:{LAST}", docker("version", "-f", "{{.Server.Arch}}").stdout.strip()
+    url = f"https://github.com/minio/minio/releases/download/{LAST}/minio.linux-{cpu}.{LAST}"
+    docker("build", "-t", name, "-", input=f"FROM {SILO}\nADD --checksum=sha256:{SUMS[cpu]} --chmod=755 {url} /usr/bin/minio\nENTRYPOINT [\"minio\"]\n")
+    return name
+
+
 if len(sys.argv) < 2:
     with concurrent.futures.ThreadPoolExecutor() as ex:
         good = True
-        for r in ex.map(lambda p: subprocess.run([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True), IMAGES):
+        for r in ex.map(lambda p: subprocess.run([sys.executable, __file__, p], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True), ("minio", "silo")):
             print(r.stdout, flush=True)
             good = good and r.returncode == 0
     shutil.rmtree(TMP, ignore_errors=True)
@@ -157,7 +170,7 @@ def trouble(ag):
 
 try:
     print(f"== {NAME}")
-    box, port = container(KIND, IMAGES[KIND], 9000, env=("MINIO_ROOT_USER=root", f"MINIO_ROOT_PASSWORD={ROOT_PW}"), cmd=("server", "/data"))
+    box, port = container(KIND, image(KIND), 9000, env=("MINIO_ROOT_USER=root", f"MINIO_ROOT_PASSWORD={ROOT_PW}"), cmd=("server", "/data"))
     AT = f"http://127.0.0.1:{port}"
     assert wait(lambda: mc("alias", "set", "it", "http://127.0.0.1:9000", "root", ROOT_PW)[0], 40), "it does not start"
     mc("mb", "it/photos", "it/papers", "it/private")
@@ -193,7 +206,7 @@ try:
     grants = {(g["resource"]["name"], g["level"]): g for g in budi.get("/grants")[1]}
     keys()
     trouble(found)
-except Exception:
-    ok("the test runs through", False, traceback.format_exc())
+except Exception as e:
+    ok("the test runs through", False, traceback.format_exc() + str(getattr(e, "stderr", None) or ""))
 finally:
     done()

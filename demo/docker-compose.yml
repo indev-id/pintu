@@ -98,13 +98,14 @@ services:
     command: valkey-server --requirepass demo-root
     healthcheck: { <<: *often, test: ["CMD", "valkey-cli", "-a", "demo-root", "ping"] }
 
-  # A real one, unlike the buckets of web-1. People reach it at localhost:3929, and the agent at photos:9000.
+  # A real one, unlike the buckets of web-1. People reach it at localhost:3929, and the agent at photos:9000. It is Silo,
+  # because the images of MinIO are gone. Both work the same way, also with these names.
   photos:
-    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
-    entrypoint: sh /demo/minio.sh
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+    entrypoint: sh /demo/silo.sh
     environment: { MINIO_ROOT_USER: root, MINIO_ROOT_PASSWORD: demo-root, MINIO_BROWSER: "off" }
     ports: ["127.0.0.1:3929:9000"]
-    volumes: ["./minio.sh:/demo/minio.sh:ro", "../assets/brand/social.png:/demo/shop-window.png:ro"]
+    volumes: ["./silo.sh:/demo/silo.sh:ro", "../assets/brand/social.png:/demo/shop-window.png:ro"]
     healthcheck: { <<: *often, test: ["CMD", "mc", "ls", "pintu/photos/"] }
 
 volumes:

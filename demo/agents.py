@@ -53,7 +53,7 @@ def web(step):
         dict(name="media", kind="r2", note="Pictures for the shop and the press", bucket="media", account=cloud.ACCOUNT, secret=cloud.MAKERS["r2"], api=f"{at}/client/v4", **files),
         dict(name="backups", kind="b2", note="Copies of the databases, one for each night", bucket="backups", region="eu-central-003", key=cloud.MAKERS["b2"][0], secret=cloud.MAKERS["b2"][1], api=at, **files),
         dict(name="assets", kind="spaces", note="Styles and scripts of the website", bucket="assets", region="fra1", secret=cloud.MAKERS["do"], api=at, **files),
-        dict(name="photos", kind="minio", note="Pictures of the shop and the team", bucket="photos", key="agent-photos", secret="demo-pintu", api="http://photos:9000", **{**files, "endpoint": "http://localhost:3929"}),
+        dict(name="photos", kind="silo", note="Pictures of the shop and the team", bucket="photos", key="agent-photos", secret="demo-pintu", api="http://photos:9000", **{**files, "endpoint": "http://localhost:3929"}),
         dict(name="shop-logs", kind="logs", note="What the shop is doing", levels=["read"], files=["/var/log/shop/*.log"]),
         dict(name="web-1", kind="ssh", note="The server of the shop", levels=["deploy", "ops"], address="127.0.0.1:22", record=True),
         dict(name="mailbox", kind="tcp", note="The mail of this demo, as a web page", levels=["connect"], address="mail:8025") if step != 2 else None,

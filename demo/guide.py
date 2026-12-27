@@ -44,7 +44,7 @@ SECTIONS = [
     ("Connect a GUI, like DBeaver or Compass", [
         ("Without a terminal: Connect on shop-db, then Make an account now. It is a MariaDB", [("As Budi", pintu("/", "budi"))]),
         ("Through pintu: sign in on the command line below, open the database, and paste what it shows", [("target/debug/pintu connect catalog", ""), ("target/debug/pintu connect orders-db", "")]),
-        ("Files, like with Cyberduck: Connect on photos, then Make a key now. It is a real MinIO at localhost:3929", [("As Budi", pintu("/", "budi"))]),
+        ("Files, like with Cyberduck: Connect on photos, then Make a key now. It is a real Silo, which carries on MinIO", [("As Budi", pintu("/", "budi"))]),
         ("Who uses what right now. End it there, and the GUI is thrown out", [("As Anna", pintu("/access"))]),
     ]),
     ("Requests", [
@@ -74,7 +74,7 @@ SECTIONS = [
     ("Resources", [
         ("Every kind, as cards", [("As Anna", pintu("/resources"))]),
         ("Databases", [("PostgreSQL", resource("orders-db")), ("MySQL", resource("billing-db")), ("MariaDB, also reachable directly", resource("shop-db")), ("MongoDB", resource("catalog")), ("Redis", resource("sessions")), ("Valkey", resource("cache"))]),
-        ("Files", [("Amazon S3, one folder", resource("invoices")), ("Cloudflare R2", resource("media")), ("Backblaze B2", resource("backups")), ("DigitalOcean Spaces", resource("assets")), ("MinIO, a real one", resource("photos"))]),
+        ("Files", [("Amazon S3, one folder", resource("invoices")), ("Cloudflare R2", resource("media")), ("Backblaze B2", resource("backups")), ("DigitalOcean Spaces", resource("assets")), ("Silo, a real one", resource("photos"))]),
         ("Other kinds", [("Linux server", resource("web-1")), ("Log files", resource("shop-logs")), ("Any port", resource("mailbox"))]),
         ("Not connected, with an account that stayed behind", [("reports-db", resource("reports-db"))]),
         ("The agent can't sign in to it anymore", [("legacy-db", resource("legacy-db"))]),

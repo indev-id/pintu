@@ -1,7 +1,7 @@
 #!/bin/sh
-# MinIO with some pictures, and a user for the agent that can only open this bucket. The same commands as in docs/agent.md.
+# Silo with some pictures, and a user for the agent that can only open this bucket. The same commands as in docs/agent.md.
 set -eu
-minio server /data --quiet &
+silo server /data --quiet &
 
 until mc alias set files http://127.0.0.1:9000 root demo-root >/dev/null 2>&1; do sleep 0.5; done
 mc mb --ignore-existing files/photos

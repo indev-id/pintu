@@ -61,7 +61,7 @@ const OWN = 'https://files.example.com:9000';
 const own = (key, name) => ({
   key, kind: 's3', name, group: 'Files', text: KEYS, sample: 'invoices', levels: ['read', 'write'],
   needs: [BUCKET, ['endpoint', 'Its address', `For example: ${OWN}`, 'As people reach it, because they use their key there directly.'], FOLDER], secret: 'the name and the password of that user', flags: (v) => ({ tls: v.endpoint.startsWith('http://') ? 'off' : '' }),
-  account: { title: `Make a user for the agent in ${name}`, lang: 'bash', where: 'Run this where the mc command works. The user can only open this bucket, and no key that it makes can do more. The last line shows its password once, for the next step.',
+  account: { title: `Make a user for the agent in ${name}`, lang: 'bash', where: 'Run this where the mc command works, for example inside of its container. The user can only open this bucket, and no key that it makes can do more. The last line shows its password once, for the next step.',
     first: ['Sign in as an admin. It asks for your password', (v) => `mc alias set files ${sh(v.endpoint || OWN)} YOUR-ADMIN`], code: ownSetup },
 });
 const maker = (v) => `agent-${v.bucket || 'acme-invoices'}`.slice(0, 64);

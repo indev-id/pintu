@@ -202,7 +202,7 @@ sudo pintu agent add --kind spaces --name assets --levels read,write --bucket ac
 
 ### MinIO and Silo
 
-Sign in where the `mc` command works. It asks for the password of your admin:
+Sign in where the `mc` command works, for example inside of the container of MinIO. It asks for the password of your admin:
 
 ```bash
 mc alias set files https://files.example.com:9000 YOUR-ADMIN
@@ -240,8 +240,8 @@ sudo pintu agent add --kind minio --name invoices --levels read,write --bucket a
   add that as `--api`. Without https, both also need `--tls off`.
 - For more buckets, add them to the policy and use the same user again.
 - In the console and with `mc admin accesskey ls`, each key shows the name of its person, like `pintu_budi_read_42`.
-- The open-source MinIO is no longer maintained. [Silo](https://github.com/pgsty/silo) carries it on, and works the same way with
-  `--kind silo`.
+- The open-source MinIO is no longer maintained, and its images and downloads are gone.
+  [Silo](https://github.com/pgsty/silo) carries it on, and works the same way with `--kind silo`.
 
 ### Others
 
