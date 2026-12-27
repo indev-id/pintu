@@ -25,7 +25,8 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Guarded {
     pub name: String,
-    /// Also "mariadb" and "valkey", which work like mysql and redis.
+    /// Also "mariadb" and "valkey", which work like mysql and redis, and "r2", "b2", "spaces", "minio" and "silo",
+    /// which work like s3.
     pub kind: String,
     /// For databases: how the agent signs in to make accounts. `${NAME}` is replaced by an environment variable.
     pub url: String,
@@ -52,6 +53,22 @@ pub struct Guarded {
     pub source_address: String,
     /// ssh: keep what people do there, for the server to have when they are done.
     pub record: bool,
+    /// Storage: the bucket, and a folder in it when the rest stays closed.
+    pub bucket: String,
+    pub folder: String,
+    pub region: String,
+    /// Storage: what may make other keys. `${NAME}` is replaced here too. Where the provider has only one token, it is the secret.
+    pub key: String,
+    pub secret: String,
+    /// r2: the number of the Cloudflare account.
+    pub account: String,
+    /// r2: "eu", "us" or "fedramp", when the bucket was made there.
+    pub jurisdiction: String,
+    /// s3: the policy that no key can ever go beyond.
+    pub boundary: String,
+    /// Storage that is not where it usually is: what makes the keys, and what has the files.
+    pub api: String,
+    pub endpoint: String,
 }
 
 /// Where an account was made. The settings can name another place by the time it has to go.
@@ -65,6 +82,9 @@ pub struct Place {
 impl Guarded {
     pub fn place(&self) -> Result<Place> {
         let kind = self.kind()?;
+        if kind == Kind::S3 {
+            return Ok(super::s3::place(self));
+        }
         Ok(if kind.has_accounts() { Place { kind, address: self.address()?, database: self.database()? } } else { Place { kind, address: String::new(), database: String::new() } })
     }
 
@@ -78,10 +98,15 @@ impl Guarded {
     }
 
     pub fn url(&self) -> Result<String> {
+        self.filled(&self.url)
+    }
+
+    /// With the environment variables in it.
+    pub fn filled(&self, text: &str) -> Result<String> {
         let mut out = String::new();
-        let mut rest = self.url.as_str();
+        let mut rest = text;
         while let Some(i) = rest.find("${") {
-            let end = rest[i..].find('}').with_context(|| format!("{}: ${{ without }} in the url", self.name))? + i;
+            let end = rest[i..].find('}').with_context(|| format!("{}: ${{ without }}", self.name))? + i;
             let var = &rest[i + 2..end];
             out += &rest[..i];
             out += &std::env::var(var).with_context(|| format!("{}: the environment variable {var} is not set", self.name))?;
@@ -146,6 +171,7 @@ impl Guarded {
         }
         match kind {
             Kind::Logs => ensure!(!self.files.is_empty() && self.files.iter().all(|f| f.starts_with('/')), "{}: set files, each from the root, like /var/log/nginx/*.log", self.name),
+            Kind::S3 => super::s3::verify(self)?,
             _ => {
                 self.address()?;
             }
@@ -157,7 +183,7 @@ impl Guarded {
             ensure!(self.is_local() || !self.host_keys.is_empty(), "{}: to record another machine, the agent has to know it. Set host_keys to the line that this prints: ssh-keyscan -t ed25519 {}", self.name, self.address()?.rsplit_once(':').map_or("", |(h, _)| h));
         }
         ensure!(self.max_minutes >= 0, "{}: max_minutes can't be negative", self.name);
-        Ok(Resource { name: self.name.clone(), kind, levels: self.levels.clone(), note: self.note.clone(), database: self.database()?, direct: self.direct.clone(), max_minutes: self.max_minutes, brand: if matches!(self.kind.as_str(), "mariadb" | "valkey") { self.kind.clone() } else { String::new() }, recorded: self.record })
+        Ok(Resource { name: self.name.clone(), kind, levels: self.levels.clone(), note: self.note.clone(), database: if kind == Kind::S3 { super::s3::shown(self) } else { self.database()? }, direct: self.direct.clone(), max_minutes: self.max_minutes, brand: if Kind::BRANDS.contains(&self.kind.as_str()) { self.kind.clone() } else { String::new() }, recorded: self.record })
     }
 }
 

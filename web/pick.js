@@ -46,6 +46,7 @@ const LEVELS = { read: ['Look at data, change nothing', 'eye'], write: ['Read, a
 const levelText = (r, level) => {
   if (r.kind === 'ssh') return [`Sign in to the server as ${level}`, 'terminal'];
   if (r.kind === 'logs') return ['Follow and search the lines', 'file'];
+  if (r.kind === 's3') return level === 'write' ? ['Also upload, replace and delete files', 'edit'] : ['List and download files', 'eye'];
   return LEVELS[level] || ['', 'key'];
 };
 /** What someone can do with it: read, write, or a user on a server. */
@@ -81,6 +82,7 @@ const WHY = {
   },
   redis: { read: ['Check why something old is still shown', 'See what uses the memory', 'Look into a stuck queue'], write: ['Clear keys that are stuck', 'Empty the cache after a release', 'Restart a stuck queue'] },
   logs: { any: ['Look into an error', 'Watch a release', 'Find out what happened to one request', 'Check who did what, and when'] },
+  s3: { read: ['Look into what a customer reported', 'Download files for a report', 'Check that a backup is there', 'Check the files after a release'], write: ['Upload files for a release', 'Replace a wrong file', 'Clean up old files', 'Finish an upload that stopped'] },
   tcp: { any: ['Open the tool behind it', 'Check that it answers', 'Look into a connection that fails'] },
 };
 const GIVE = ['On call this week', 'Helps with a release', 'New in the team', 'Works on it until the project is done'];

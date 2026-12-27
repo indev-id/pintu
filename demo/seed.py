@@ -54,7 +54,7 @@ say("Waiting for the agents")
 
 def guarded():
     found = anna.do("GET", "/resources")
-    return found if len(found) == 14 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
+    return found if len(found) == 19 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
 
 
 found = wait(guarded, 180)
@@ -114,6 +114,11 @@ for name, rules, teams in (
     ("catalog", {"*": either}, []),
     ("sessions", {"*": both}, []),
     ("cache", {"*": free}, []),
+    ("invoices", {"read": either, "write": levels2}, []),
+    ("media", {"*": either}, []),
+    ("backups", {"*": both}, ["Backend", "Finance"]),
+    ("assets", {"*": free}, []),
+    ("photos", {"read": free, "write": either}, []),
     ("shop-logs", {"*": free}, []),
     ("web-1", {"ops": both}, []),
     ("reports-db", {"*": either}, []),
@@ -143,7 +148,7 @@ def project(name, note, things, members):
 
 
 webshop = project("Webshop", "Orders, the server and its logs", [("orders-db", "", None), ("web-1", "", None), ("shop-logs", "read", None), ("cache", "read", 7 * DAY)], ["budi", "cici", "eko", "indah", "gita"])
-catalog = project("Catalog", "Products and prices, and who is signed in", [("catalog", "", None), ("sessions", "", None)], ["budi", "cici"])
+catalog = project("Catalog", "Products and prices, and who is signed in", [("catalog", "", None), ("sessions", "", None), ("media", "", None)], ["budi", "cici"])
 billing = project("Billing", "", [("billing-db", "", None), ("orders-db", "", None)], ["gita", "eko"])
 empty = project("New shop", "Starts next month", [], [])
 mistake = project("Test", "", [], [])
@@ -189,6 +194,7 @@ ask["expired"] = gita.ask("mailbox", "connect", 30, "Did the bank answer?")
 ask["locked"] = gita.ask("orders-db", "write", 60, "Order 4710 was paid twice")
 for _ in range(5):
     assert gita.call("POST", f"/api/requests/{ask['locked']}/code", {"code": "00000000"})[0] != 200
+ask["files"] = gita.ask("invoices", "write", 60, "Replace the invoice of order 4711, the amount was wrong")
 ask["auto"] = eko.ask("cache", "write", 60, "Clear the page of the grinder")
 
 # ---- access without asking
@@ -197,6 +203,8 @@ say("Access")
 anna.give(user["budi"], res["catalog"], "read", 7 * DAY, "Price check for the sale")
 anna.give(user["budi"], res["mailbox"], "connect", 45, "Find one mail")
 anna.give(user["budi"], res["shop-db"], "write", 30 * DAY, "Try it with DBeaver")
+anna.give(user["budi"], res["invoices"], "read", 30 * DAY, "Try it with a program for files")
+anna.give(user["budi"], res["photos"], "write", 30 * DAY, "Try it with Cyberduck")
 anna.give(user["cici"], res["orders-db"], "read", None, "On call")
 anna.give(user["gita"], res["shop-db"], "read", None, "Counts the stock every week")
 anna.give(user["gita"], res["cache"], "write", 30 * DAY, "Clears pages after a price change")

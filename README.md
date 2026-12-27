@@ -13,10 +13,10 @@
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/contributions-welcome-brightgreen" alt="Contributions welcome"></a>
 </p>
 
-**Access to servers and databases that ends by itself.**
+**Access to servers, databases and files that ends by itself.**
 
-*Pintu* is Indonesian for "door". Someone asks for a database or a server, the right people say yes, and pintu
-makes an account for just that person and just that time. Afterwards the account is gone.
+*Pintu* is Indonesian for "door". Someone asks for a database, a server or a bucket of files, the right people say yes, and
+pintu makes an account for just that person and just that time. Afterwards the account is gone.
 
 <p align="center">
   <img src="assets/how-it-works.gif" alt="A request in six steps. 1: Budi asks to read orders-db for one hour. 2: Cici gets an email with who asks, for what, why, and a code. 3: Cici agrees, and gives Budi the code in a chat. 4: Budi enters the code, which counts as Cici's yes. 5: 'pintu connect orders-db' opens the database with the account pintu_budi_read_236. 6: Budi is done, and the audit log says that the account is gone." width="820">
@@ -29,7 +29,7 @@ makes an account for just that person and just that time. Afterwards the account
 - **Approve from anywhere**: approvers get a code by Slack or email and tell it to the person who asked. They never have
   to open pintu
 - **A stolen laptop opens nothing**: every use asks for a code from the person's phone, unless you turn that off
-- **Your tools stay the same**: connect with DBeaver, TablePlus, Compass, `psql` or whatever you already use
+- **Your tools stay the same**: connect with DBeaver, TablePlus, Compass, Cyberduck, `psql` or whatever you already use
 - **At home on a private network**: nothing has to come in from the internet, not even for Slack
 - **Your database passwords stay with you**: an agent next to your databases keeps them. The pintu server never gets them
 - **You can look back**: an audit log that notices when someone changes it, and a history of every command on your
@@ -67,6 +67,7 @@ ones it made. [What pintu protects against, and what not](SECURITY.md)
 | <img src="src/server/mail/mysql.png" alt="" width="22" height="22" align="texttop"> **MySQL**<br><img src="src/server/mail/mariadb.png" alt="" width="22" height="22" align="texttop"> **MariaDB** | `read`, `write`, `schema` | A user that is dropped afterwards |
 | <img src="src/server/mail/mongodb.png" alt="" width="22" height="22" align="texttop"> **MongoDB** | `read`, `write`, `schema` | A user that is dropped afterwards |
 | <img src="src/server/mail/redis.png" alt="" width="22" height="22" align="texttop"> **Redis**<br><img src="src/server/mail/valkey.png" alt="" width="22" height="22" align="texttop"> **Valkey** | `read`, `write` | An ACL user that is dropped afterwards |
+| <img src="src/server/mail/s3.png" alt="" width="22" height="22" align="texttop"> **Amazon S3**<br><img src="src/server/mail/r2.png" alt="" width="22" height="22" align="texttop"> **Cloudflare R2**<br><img src="src/server/mail/b2.png" alt="" width="22" height="22" align="texttop"> **Backblaze B2**<br><img src="src/server/mail/spaces.png" alt="" width="22" height="22" align="texttop"> **DigitalOcean Spaces**<br><img src="src/server/mail/minio.png" alt="" width="22" height="22" align="texttop"> **MinIO**<br><img src="src/server/mail/silo.png" alt="" width="22" height="22" align="texttop"> **Silo** | `read`, `write` | A key for one bucket that is deleted afterwards |
 | <img src="src/server/mail/logs.png" alt="" width="22" height="22" align="texttop"> **Log files** | `read` | Read and follow, without a login on that server |
 | <img src="src/server/mail/tcp.png" alt="" width="22" height="22" align="texttop"> **Any other port** | `connect` | A tunnel, for Grafana, an admin page or another database |
 
@@ -277,13 +278,14 @@ For some jobs, another tool fits better:
 | Temporary passwords for programs | [OpenBao](https://github.com/openbao/openbao) or [Vault](https://developer.hashicorp.com/vault) |
 
 pintu is at 0.x and young. It is [tested against real databases and servers](CONTRIBUTING.md), but nobody outside has
-audited its security yet, and the program for Windows is built but not tried out. So start with something less important,
+audited its security yet, and the program for Windows is built but not tried out. The keys for files were tested against
+programs that stand in for the four providers, not yet with real accounts there. So start with something less important,
 and read [what it protects against, and what not](SECURITY.md).
 
 ## Read more
 
 [Install and run it](docs/install.md) ·
-[Servers, databases and logs](docs/agent.md) ·
+[Servers, databases, files and logs](docs/agent.md) ·
 [Rules and codes](docs/approvals.md) ·
 [Projects](docs/projects.md) ·
 [Command line](docs/client.md) ·

@@ -1,5 +1,11 @@
 # Changelog
 
+## Next
+
+- Files: temporary keys for a bucket in Amazon S3, Cloudflare R2, Backblaze B2, DigitalOcean Spaces, MinIO and Silo. pintu makes a real
+  key there for each use and deletes it afterwards. Update pintu itself before the agents that guard a bucket
+- Recordings: when a lot of output comes at once, as much of it is kept as fits. Before, a large piece was left out as a whole
+
 ## 0.1.0
 
 The first version: a server with a web page, an agent and a command line.

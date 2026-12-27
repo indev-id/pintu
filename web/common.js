@@ -42,15 +42,16 @@ export const command = (r, level) => {
 /** What pintu can guard: [name, icon, color]. */
 const KINDS = {
   ssh: ['Linux server', 'terminal', 4], postgres: ['PostgreSQL', 'database', 0], mysql: ['MySQL', 'database', 6], mongodb: ['MongoDB', 'database', 5],
-  redis: ['Redis', 'zap', 3], logs: ['Logs', 'file', 1], tcp: ['Port', 'link', 7],
+  redis: ['Redis', 'zap', 3], logs: ['Logs', 'file', 1], s3: ['Amazon S3', 'folder', 5], tcp: ['Port', 'link', 7],
 };
 /** What has a logo in /static/logos. */
 const BRANDS = {
   ssh: 'Linux', postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', redis: 'Redis', valkey: 'Valkey',
+  s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces', minio: 'MinIO', silo: 'Silo',
   slack: 'Slack', apple: 'macOS', windows: 'Windows',
 };
 export const brand = (name, cls = '') => html`<span class="klogo ${cls}" title="${BRANDS[name]}"><img src="/static/logos/${name}.svg" alt=""></span>`;
-export const kindName = (r) => (['mariadb', 'valkey'].includes(r.brand) ? BRANDS[r.brand] : KINDS[r.kind]?.[0] || r.kind);
+export const kindName = (r) => (r.brand && r.brand !== r.kind && BRANDS[r.brand]) || KINDS[r.kind]?.[0] || r.kind;
 export const kindIcon = (r) => {
   const name = r.brand || r.kind, [, icon, h] = KINDS[r.kind] || ['', 'server', 0];
   return BRANDS[name] ? brand(name) : html`<span class="klogo plain h${h}" title="${kindName(r)}">${ic(icon)}</span>`;

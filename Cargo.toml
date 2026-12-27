@@ -26,7 +26,7 @@ path = "src/main.rs"
 default = ["server", "agent"]
 # The parts can be built alone. The client needs neither, and that is what Windows gets.
 server = ["dep:axum", "dep:tower-http", "dep:rusqlite", "dep:r2d2", "dep:r2d2_sqlite", "dep:chacha20poly1305", "dep:base64", "dep:parking_lot", "dep:sha1", "dep:hmac", "dep:sha2", "dep:argon2", "dep:qrcode", "dep:reqwest", "dep:lettre", "dep:chrono", "dep:flate2"]
-agent = ["dep:tokio-postgres", "dep:postgres-protocol", "dep:toml", "dep:tokio-postgres-rustls", "dep:rustls-native-certs", "dep:mysql_async", "dep:mongodb", "dep:redis", "dep:ssh-key", "dep:sha2", "dep:parking_lot", "dep:rpassword", "dep:libc", "dep:russh", "dep:flate2"]
+agent = ["dep:tokio-postgres", "dep:postgres-protocol", "dep:toml", "dep:tokio-postgres-rustls", "dep:rustls-native-certs", "dep:mysql_async", "dep:mongodb", "dep:redis", "dep:ssh-key", "dep:sha2", "dep:parking_lot", "dep:rpassword", "dep:libc", "dep:russh", "dep:flate2", "dep:reqwest", "dep:hmac", "dep:chrono", "dep:argon2", "dep:chacha20poly1305"]
 
 [dependencies]
 anyhow = "1.0.105"

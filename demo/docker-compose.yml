@@ -46,6 +46,8 @@ services:
     <<: *tools
     hostname: web-1
     command: sh /demo/web-1.sh
+    # The buckets, which people reach without a tunnel. They are made up, see cloud.py.
+    ports: ["127.0.0.1:3928:3928"]
     volumes: ["agent:/data", "shared:/shared", ".:/demo:ro"]
     depends_on:
       pintu: { condition: service_healthy }
@@ -55,6 +57,7 @@ services:
       billing-db: { condition: service_healthy }
       shop-db: { condition: service_healthy }
       cache: { condition: service_healthy }
+      photos: { condition: service_healthy }
 
   orders-db:
     image: postgres:17-alpine
@@ -94,6 +97,16 @@ services:
     image: valkey/valkey:8-alpine
     command: valkey-server --requirepass demo-root
     healthcheck: { <<: *often, test: ["CMD", "valkey-cli", "-a", "demo-root", "ping"] }
+
+  # A real one, unlike the buckets of web-1. People reach it at localhost:3929, and the agent at photos:9000. It is Silo,
+  # because the images of MinIO are gone. Both work the same way, also with these names.
+  photos:
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+    entrypoint: sh /demo/silo.sh
+    environment: { MINIO_ROOT_USER: root, MINIO_ROOT_PASSWORD: demo-root, MINIO_BROWSER: "off" }
+    ports: ["127.0.0.1:3929:9000"]
+    volumes: ["./silo.sh:/demo/silo.sh:ro", "../assets/brand/social.png:/demo/shop-window.png:ro"]
+    healthcheck: { <<: *often, test: ["CMD", "mc", "ls", "pintu/photos/"] }
 
 volumes:
   pintu:

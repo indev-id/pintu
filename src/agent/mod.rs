@@ -10,6 +10,7 @@ mod mysql;
 mod postgres;
 mod redis;
 mod relay;
+mod s3;
 mod sftp;
 mod ssh;
 mod tape;
@@ -42,6 +43,41 @@ pub struct Place {
     state: Option<PathBuf>,
 }
 
+/// Where files are, and what may make keys for them.
+#[derive(clap::Args, Clone, Default)]
+pub struct Storage {
+    /// Storage: the bucket.
+    #[arg(long)]
+    bucket: Option<String>,
+    /// Not for r2 and spaces: only this folder in it, like 2026/invoices/.
+    #[arg(long)]
+    folder: Option<String>,
+    /// s3 and spaces: like eu-central-1.
+    #[arg(long)]
+    region: Option<String>,
+    /// r2: the number of the Cloudflare account.
+    #[arg(long)]
+    account: Option<String>,
+    /// r2: eu, us or fedramp, when the bucket was made there.
+    #[arg(long)]
+    jurisdiction: Option<String>,
+    /// s3 and b2: the name of the key that may make others. minio and silo: the user of this agent.
+    #[arg(long)]
+    key: Option<String>,
+    /// Storage: its secret, password or token. Asks if you leave it out.
+    #[arg(long, env = "PINTU_STORAGE_SECRET", hide_env_values = true)]
+    secret: Option<String>,
+    /// s3: the policy that no key can go beyond, like arn:aws:iam::123456789012:policy/pintu-boundary.
+    #[arg(long)]
+    boundary: Option<String>,
+    /// When it is not where it usually is: what makes the keys.
+    #[arg(long)]
+    api: Option<String>,
+    /// And what has the files. minio and silo: the address of the server, like https://files.example.com:9000.
+    #[arg(long)]
+    endpoint: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Connect this machine to a pintu server, with the token from Agents → Add agent.
@@ -56,7 +92,7 @@ pub enum Cmd {
         #[arg(long)]
         insecure: bool,
     },
-    /// Guard a server, database, log or port. Asks for whatever you leave out.
+    /// Guard a server, database, bucket, log or port. Asks for whatever you leave out.
     Add {
         #[arg(long)]
         kind: Option<String>,
@@ -81,6 +117,8 @@ pub enum Cmd {
         /// ssh: keep what people do there. Asks if you leave it out.
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         record: Option<bool>,
+        #[command(flatten)]
+        storage: Box<Storage>,
         /// Add it even when the check fails.
         #[arg(long)]
         force: bool,
@@ -115,8 +153,10 @@ pub async fn main(place: Place, cmd: Cmd) -> Result<()> {
     let state = place.state.unwrap_or_else(config::default_state);
     match cmd {
         Cmd::Join { server, token, name, insecure } => join(&config, &state, server, token, name, insecure).await,
-        Cmd::Add { kind, name, url, address, levels, files, note, tls, record, force } => {
-            let given = Guarded { kind: kind.unwrap_or_default(), name: name.unwrap_or_default(), url: url.unwrap_or_default(), address: address.unwrap_or_default(), levels, files, note: note.unwrap_or_default(), tls: tls.unwrap_or_default(), ..Default::default() };
+        Cmd::Add { kind, name, url, address, levels, files, note, tls, record, storage: s, force } => {
+            let given = Guarded { kind: kind.unwrap_or_default(), name: name.unwrap_or_default(), url: url.unwrap_or_default(), address: address.unwrap_or_default(), levels, files, note: note.unwrap_or_default(), tls: tls.unwrap_or_default(),
+                bucket: s.bucket.unwrap_or_default(), folder: s.folder.unwrap_or_default(), region: s.region.unwrap_or_default(), account: s.account.unwrap_or_default(), jurisdiction: s.jurisdiction.unwrap_or_default(),
+                key: s.key.unwrap_or_default(), secret: s.secret.unwrap_or_default(), boundary: s.boundary.unwrap_or_default(), api: s.api.unwrap_or_default(), endpoint: s.endpoint.unwrap_or_default(), ..Default::default() };
             add(&config, &state, given, record, force).await
         }
         Cmd::Check => check(&config).await,
@@ -163,11 +203,11 @@ async fn join(path: &Path, state: &Path, server: String, token: Option<String>, 
 async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, force: bool) -> Result<()> {
     let c = if path.exists() { Config::load(path)? } else { Config::default() };
     if r.kind.is_empty() {
-        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs or tcp", "")?;
+        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs, s3, r2, b2, spaces, minio, silo or tcp", "")?;
     }
     let kind = Kind::parse(&r.kind).with_context(|| format!("pintu doesn't know \"{}\"", r.kind))?;
     r.kind = r.kind.trim().to_ascii_lowercase();
-    if !matches!(r.kind.as_str(), "mariadb" | "valkey") {
+    if !Kind::BRANDS.contains(&r.kind.as_str()) {
         r.kind = kind.as_str().into();
     }
     if r.name.is_empty() {
@@ -188,6 +228,7 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
             eprintln!("How does the agent sign in to make accounts? This stays on this machine.\n  Like {example}");
             r.url = ask::secret("Address")?;
         }
+        Kind::S3 => ask_storage(&mut r)?,
         _ => {}
     }
     if r.levels.is_empty() {
@@ -222,7 +263,8 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
     }
     let mut block = String::from("\n[[resource]]\n");
     let mut put = |k: &str, v: toml::Value| block += &format!("{k} = {v}\n");
-    for (k, v) in [("name", &r.name), ("kind", &r.kind), ("url", &r.url), ("address", &r.address), ("note", &r.note), ("tls", &r.tls)] {
+    for (k, v) in [("name", &r.name), ("kind", &r.kind), ("url", &r.url), ("address", &r.address), ("note", &r.note), ("tls", &r.tls),
+        ("bucket", &r.bucket), ("folder", &r.folder), ("region", &r.region), ("account", &r.account), ("jurisdiction", &r.jurisdiction), ("key", &r.key), ("secret", &r.secret), ("boundary", &r.boundary), ("api", &r.api), ("endpoint", &r.endpoint)] {
         if !v.is_empty() {
             put(k, v.as_str().into());
         }
@@ -242,6 +284,46 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
     println!("A running agent picks it up within seconds.");
     if kind == Kind::Ssh {
         println!("\nThe server must accept the certificates of this agent. On this machine:\n  sudo pintu agent trust-ssh\nOn another one, add this line to a file, and name that file with TrustedUserCAKeys in its sshd_config:\n  {}", ssh::authority_public(state)?);
+    }
+    Ok(())
+}
+
+/// What is missing to make keys for a bucket. The secret isn't shown while it is typed.
+fn ask_storage(r: &mut Guarded) -> Result<()> {
+    let ask = |v: &mut String, what: &str, usual: &str| -> Result<()> {
+        if v.is_empty() {
+            *v = ask::line(what, usual)?;
+        }
+        Ok(())
+    };
+    ask(&mut r.bucket, "Name of the bucket", "")?;
+    let secret = match r.kind.as_str() {
+        "r2" => {
+            ask(&mut r.account, "Number of the Cloudflare account", "")?;
+            "API token with the permission Account API Tokens Write"
+        }
+        "spaces" => {
+            ask(&mut r.region, "Region, like fra1", "")?;
+            "API token that may read, make and delete Spaces keys"
+        }
+        "b2" => {
+            ask(&mut r.key, "keyID of the key that may make others", "")?;
+            "Its applicationKey"
+        }
+        "minio" | "silo" => {
+            ask(&mut r.endpoint, "Its address, as people reach it, like https://files.example.com:9000", "")?;
+            ask(&mut r.key, "User of this agent there", "")?;
+            "Password of that user"
+        }
+        _ => {
+            ask(&mut r.region, "Region, like eu-central-1", "")?;
+            ask(&mut r.key, "Access key ID of the user that may make others", "")?;
+            "Its secret access key"
+        }
+    };
+    if r.secret.is_empty() {
+        eprintln!("The next one stays on this machine.");
+        r.secret = ask::secret(secret)?;
     }
     Ok(())
 }
@@ -446,8 +528,9 @@ impl Agent {
         let account = guard::account_name(&prefix, &s.handle, &s.level, s.access);
         // What couldn't be removed later isn't made.
         ensure!(!r.kind()?.has_accounts() || guard::is_ours(&account, s.access), "\"{account}\" can't be the name of an account");
-        self.journal.lock().add(Entry { access: s.access, resource: r.name.clone(), account: account.clone(), expires_at: s.expires_at, place: Some(r.place()?), visitor: r.record.then(|| Visitor::new(&s)) })?;
-        match guard::create(&r, &s, &account, &self.state).await {
+        let key = s3::key_id(&r);
+        self.journal.lock().add(Entry { access: s.access, resource: r.name.clone(), account: account.clone(), expires_at: s.expires_at, key: key.clone(), place: Some(r.place()?), visitor: r.record.then(|| Visitor::new(&s)) })?;
+        match guard::create(&r, &s, &account, &key, &self.state).await {
             Ok(c) => {
                 self.stops.lock().insert(s.access, watch::channel(false).0);
                 tracing::info!("access {}: {} on {} for {}", s.access, s.level, r.name, s.email);
@@ -456,7 +539,7 @@ impl Agent {
             Err(e) => {
                 // It may have been made halfway. After waiting in vain it can even appear later, so then look again.
                 let late = e.downcast_ref::<tokio::time::error::Elapsed>().is_some();
-                let gone = guard::remove(&r, &account, s.access).await.is_ok();
+                let gone = guard::remove(&r, &account, &key, s.access).await.is_ok();
                 if gone && !late {
                     self.journal.lock().remove(s.access)?;
                 } else {
@@ -506,7 +589,7 @@ impl Agent {
             let r = self.config.read().get(&e.resource).cloned();
             let r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
             ensure!(!moved(e, Some(&r)), "{} leads somewhere else now, so its account {} can't be removed. Set it back for a moment", e.resource, e.account);
-            guard::remove(&r, &e.account, e.access).await?;
+            guard::remove(&r, &e.account, &e.key, e.access).await?;
         }
         self.journal.lock().remove(e.access)
     }

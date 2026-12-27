@@ -16,6 +16,8 @@ use tokio::sync::Notify;
 /// Room for a burst of output, and how much comes back every second. Eight hours of it stay below `MAX_RECORDING`.
 const BURST: f64 = 4.0 * 1024.0 * 1024.0;
 const REFILL: f64 = 1024.0;
+/// How much text one line of a recording has at most. Far more can come in at once.
+const PIECE: usize = 16 * 1024;
 
 /// The recordings that this agent still has.
 pub struct Shelf {
@@ -154,7 +156,7 @@ fn look(path: &Path, key: &str) -> Result<Recorded> {
     let mut first = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(&f), &mut first)?;
     let h: Header = serde_json::from_str(&first)?;
-    // Longer than any line can be: a packet of 32 kB in which every byte is written as six.
+    // Longer than the last line and half of one after it can be, also when every byte is written as six.
     let tail = size.min(256 * 1024);
     f.seek(SeekFrom::End(-(tail as i64)))?;
     let mut end = vec![];
@@ -227,11 +229,17 @@ impl Tape {
         Ok(serde_json::to_string(&(t, code, text))? + "\n")
     }
 
-    /// Writes one event if there is room. Someone who floods the screen loses the middle of the flood, not what follows.
-    fn put(&mut self, code: &str, text: &str) -> Result<()> {
-        if text.is_empty() {
-            return Ok(());
+    fn put(&mut self, code: &str, mut text: &str) -> Result<()> {
+        while !text.is_empty() {
+            let (piece, rest) = text.split_at(text.floor_char_boundary(PIECE));
+            self.put_piece(code, piece)?;
+            text = rest;
         }
+        Ok(())
+    }
+
+    /// Writes one event if there is room. Someone who floods the screen loses the middle of the flood, not what follows.
+    fn put_piece(&mut self, code: &str, text: &str) -> Result<()> {
         let now = self.began.elapsed().as_secs_f64();
         self.room = (self.room + (now - self.filled) * REFILL).min(BURST);
         self.filled = now;
@@ -386,6 +394,23 @@ mod tests {
         assert_eq!(h.text(b"\xa9b\xffc"), "\u{e9}b\u{fffd}c");
         assert_eq!(h.text(b"\xf0\x9f"), "");
         assert_eq!(h.text(b"\x9a\xaa"), "\u{1f6aa}");
+    }
+
+    #[test]
+    fn as_much_as_fits_is_kept_of_what_comes_at_once() {
+        let (s, _d) = shelf();
+        let mut t = begin(&s, Kind::Terminal);
+        // Three bytes each, so no piece ends exactly between two of them.
+        let flood = "\u{20ac}".repeat(3_000_000);
+        t.shown(Side::Out, flood.as_bytes()).unwrap();
+        std::mem::forget(t); // like after a crash, without an end
+        s.running.lock().clear();
+        let r = &s.waiting()[0];
+        let size = std::fs::metadata(s.path(&r.key)).unwrap().len() as f64;
+        assert!(size <= BURST + 2500.0 && size > BURST - 2.0 * PIECE as f64, "{size}");
+        assert!(events(&s).iter().all(|(_, x)| x.len() <= PIECE && !x.contains('\u{fffd}')));
+        let last = std::fs::read_to_string(s.path(&r.key)).unwrap().lines().last().map(|l| serde_json::from_str::<(f64, String, String)>(l).unwrap().0).unwrap();
+        assert_eq!(r.ended_at - r.started_at, (last * 1000.0) as i64);
     }
 
     #[test]

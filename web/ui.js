@@ -192,6 +192,9 @@ const LEX = {
   bash: lexer([['(?<=^|\\s)#.*$', 'com'], ["'[^']*'|\"(?:\\\\.|[^\"\\\\])*\"", 'str'], ['^(?:curl|sudo|docker|pintu)\\b', 'kw'], ['(?<=\\s)--?[A-Za-z][\\w-]*', 'key'], ['https?://[^\\s"\']+', 'num'], ['\\\\$', 'pun']]),
   text: (c) => esc(c),
 };
+/** For a shell, in quotes when it needs them. */
+export const quoted = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+export const sh = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : quoted(s));
 export const highlight = (code, lang) => (LEX[lang] || LEX.text)(code);
 
 /** Read-only snippet: always on a dark surface, highlighted, with a copy button. */

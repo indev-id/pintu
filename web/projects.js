@@ -133,7 +133,7 @@ export async function viewProject({ root, params }) {
   };
   const things = finder(root, {
     word: ['resource', 'resources'], search: 'Search what is in it', text: (r) => `${r.name} ${kindName(r)} ${r.note}`, filters: [byProvider((r) => r)],
-    none: slim('Nothing in it yet', isAdmin() ? 'Choose the servers, databases and logs that belong to this project.' : 'Whoever runs pintu still has to choose what belongs here.', adminButton('Choose resources', 'data-things')),
+    none: slim('Nothing in it yet', isAdmin() ? 'Choose the servers, databases, files and logs that belong to this project.' : 'Whoever runs pintu still has to choose what belongs here.', adminButton('Choose resources', 'data-things')),
   });
   on(root, 'click', '[data-things]', (_, b) => busy(b, () => editThings(stop.data().p)));
   on(root, 'click', '[data-add]', (_, b) => busy(b, () => addPeople(stop.data().p)));
