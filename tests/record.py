@@ -196,7 +196,7 @@ try:
         t.type("exit\r")
         t.over()
         m, h, ev = newest(b)
-        ok("only its beginning is kept", 3_000_000 < m["size"] < 4_400_000 and "left out here" in said(ev), m["size"])
+        ok("only its beginning is kept", 4_000_000 < m["size"] < 4_400_000 and "left out here" in said(ev), m["size"])
 
     if PART == "files":
         print("\nFiles, and other programs")

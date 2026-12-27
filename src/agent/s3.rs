@@ -140,10 +140,11 @@ async fn take(h: &Http, account: &str) -> Result<bool> {
 
 /// Only making a key and trying it shows that all of it works: the rights, the bucket and the region.
 pub async fn check(r: &Guarded) -> Result<String> {
-    let access = pintu_core::now_ms();
-    let account = super::guard::account_name("pintu", "check", "read", access);
+    // A number by chance and not the time: two agents can try at the same moment, and one would remove the key of the other.
+    let number = u64::from_be_bytes(pintu_core::random_bytes()) % 1_000_000_000_000_000;
+    let account = super::guard::account_name("pintu", "check", "read", number as i64);
     let tried = async {
-        let k = make(r, &account, "read", access + 5 * 60_000).await?;
+        let k = make(r, &account, "read", pintu_core::now_ms() + 5 * 60_000).await?;
         settle(r, &k, Instant::now() + Duration::from_secs(20)).await
     };
     let tried = tried.await;
