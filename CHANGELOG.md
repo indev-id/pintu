@@ -1,10 +1,17 @@
 # Changelog
 
-## Next
+## 0.2.0
 
-- Files: temporary keys for a bucket in Amazon S3, Cloudflare R2, Backblaze B2, DigitalOcean Spaces, MinIO and Silo. pintu makes a real
-  key there for each use and deletes it afterwards. Update pintu itself before the agents that guard a bucket
+Temporary keys for files, next to the accounts for databases and servers.
+
+- People can ask for a bucket in Amazon S3, Cloudflare R2, Backblaze B2, DigitalOcean Spaces, MinIO or Silo. pintu makes a real key there for each use and deletes it afterwards
+- They paste it into Cyberduck, rclone or the `aws` command, and reach the files directly. What makes the keys stays with the agent
+- Steps for each of the six under **Agents**, and buckets in the demo to try it
 - Recordings: when a lot of output comes at once, as much of it is kept as fits. Before, a large piece was left out as a whole
+
+**Try a bucket that doesn't matter first.** MinIO and Silo were tested for real, the other four only against programs that stand in for them.
+
+**Update the server before the agents.** Agents of 0.1.0 keep working with the new server. But an agent that guards a bucket can't connect to a server of 0.1.0, and then nothing it guards can be reached.
 
 ## 0.1.0
 
