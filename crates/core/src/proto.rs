@@ -30,7 +30,7 @@ pub enum Kind {
 impl Kind {
     pub const ALL: [Kind; 8] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Tcp];
     /// Others that work like the first one of their kind, and have a name and a logo of their own.
-    pub const BRANDS: [&str; 5] = ["mariadb", "valkey", "r2", "b2", "spaces"];
+    pub const BRANDS: [&str; 7] = ["mariadb", "valkey", "r2", "b2", "spaces", "minio", "silo"];
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Ssh => "ssh",
@@ -51,7 +51,7 @@ impl Kind {
             "mongodb" | "mongo" => Some(Kind::Mongodb),
             "redis" | "valkey" => Some(Kind::Redis),
             "logs" | "log" | "files" => Some(Kind::Logs),
-            "s3" | "r2" | "b2" | "spaces" => Some(Kind::S3),
+            "s3" | "r2" | "b2" | "spaces" | "minio" | "silo" => Some(Kind::S3),
             "tcp" | "port" => Some(Kind::Tcp),
             _ => None,
         }

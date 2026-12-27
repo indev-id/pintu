@@ -47,7 +47,7 @@ const KINDS = {
 /** What has a logo in /static/logos. */
 const BRANDS = {
   ssh: 'Linux', postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', redis: 'Redis', valkey: 'Valkey',
-  s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces',
+  s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces', minio: 'MinIO', silo: 'Silo',
   slack: 'Slack', apple: 'macOS', windows: 'Windows',
 };
 export const brand = (name, cls = '') => html`<span class="klogo ${cls}" title="${BRANDS[name]}"><img src="/static/logos/${name}.svg" alt=""></span>`;

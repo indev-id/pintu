@@ -36,7 +36,7 @@ async fn turn(r: &Guarded) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
     Ok(Some(one.lock_owned().await))
 }
 
-pub async fn create(r: &Guarded, s: &Start, account: &str, state: &std::path::Path) -> Result<Credentials> {
+pub async fn create(r: &Guarded, s: &Start, account: &str, key: &str, state: &std::path::Path) -> Result<Credentials> {
     let _turn = tokio::time::timeout(Duration::from_secs(8), turn(r)).await.context("the database is busy with others")??;
     let password = pintu_core::random_password();
     let mut c = Credentials { username: account.into(), password: password.clone(), database: r.database()?, expires_at: s.expires_at, ..Default::default() };
@@ -46,7 +46,7 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, state: &std::path::Pa
             Kind::Mysql => mysql::create(r, s, account, &password).await?,
             Kind::Mongodb => mongo::create(r, s, account, &password).await?,
             Kind::Redis => redis::create(r, s, account, &password).await?,
-            Kind::S3 => s3::create(r, s, account, &mut c).await?,
+            Kind::S3 => s3::create(r, s, account, key, &mut c).await?,
             Kind::Ssh => {
                 if r.record {
                     // The agent stands in between and signs in by itself. Nobody gets something that sshd would accept too.
@@ -69,7 +69,7 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, state: &std::path::Pa
     Ok(c)
 }
 
-pub async fn remove(r: &Guarded, account: &str, access: i64) -> Result<()> {
+pub async fn remove(r: &Guarded, account: &str, key: &str, access: i64) -> Result<()> {
     if !r.kind()?.has_accounts() {
         return Ok(());
     }
@@ -81,7 +81,7 @@ pub async fn remove(r: &Guarded, account: &str, access: i64) -> Result<()> {
             Kind::Mysql => mysql::remove(r, account).await,
             Kind::Mongodb => mongo::remove(r, account).await,
             Kind::Redis => redis::remove(r, account).await,
-            Kind::S3 => s3::remove(r, account).await,
+            Kind::S3 => s3::remove(r, account, key).await,
             // These have no account. Closing the connections is all there is to do.
             Kind::Ssh | Kind::Logs | Kind::Tcp => Ok(()),
         }
@@ -139,7 +139,7 @@ mod tests {
         let r = Guarded { name: "x".into(), kind: "redis".into(), address: "127.0.0.1:1".into(), levels: vec!["read".into()], ..Default::default() };
         for bad in ["postgres", "root", "pintuadmin", "pintu_admin", "pintu_a\"; DROP_read_1", "pintu_budi_read_2", "pintu__read_1"] {
             assert!(!is_ours(bad, 1), "{bad}");
-            assert!(remove(&r, bad, 1).await.unwrap_err().to_string().contains("not an account of pintu"), "{bad}");
+            assert!(remove(&r, bad, "", 1).await.unwrap_err().to_string().contains("not an account of pintu"), "{bad}");
         }
         assert!(is_ours(&account_name("pintu", "budi", "read", 1), 1));
     }

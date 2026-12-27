@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Keys for S3, R2, B2 and Spaces, against demo/cloud.py, which speaks like all four of them. Needs no Docker.
+MinIO and Silo have tests/minio.py.
 Runs its parts at the same time. For only one of them: tests/storage.py keys"""
-import concurrent.futures, hashlib, re, sqlite3, traceback, urllib.parse
+import concurrent.futures, re, sqlite3, traceback
 from datetime import datetime, timezone
 from lib import *
 sys.path.insert(0, str(ROOT / "demo"))
@@ -54,23 +55,6 @@ def mood(**what):
 def left():
     s = there()
     return sorted({*s["users"], *(k["name"] for k in s["keys"].values())})
-
-
-def files(c, method, bucket, name="", data=b"", **query):
-    """What a program does with a key. Gives back the status and what came."""
-    path = urllib.parse.quote(f"/{bucket}" + (f"/{name}" if name else ""))
-    q = "&".join(f"{k.replace('_', '-')}={urllib.parse.quote(v, safe='-_.~')}" for k, v in sorted(query.items()))
-    host, date, body = c["endpoint"].split("//")[1], datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"), hashlib.sha256(data).hexdigest()
-    names = "host;x-amz-content-sha256;x-amz-date"
-    text = f"{method}\n{path}\n{q}\nhost:{host}\nx-amz-content-sha256:{body}\nx-amz-date:{date}\n\n{names}\n{body}"
-    scope = f"{date[:8]}/{c['region']}/s3/aws4_request"
-    sig = cloud.signature(c["password"], date[:8], c["region"], "s3", f"AWS4-HMAC-SHA256\n{date}\n{scope}\n{hashlib.sha256(text.encode()).hexdigest()}")
-    r = urllib.request.Request(f"{c['endpoint']}{path}" + (f"?{q}" if q else ""), data or None, {"x-amz-date": date, "x-amz-content-sha256": body, "authorization": f"AWS4-HMAC-SHA256 Credential={c['access_key']}/{scope}, SignedHeaders={names}, Signature={sig}"}, method=method)
-    try:
-        with urllib.request.urlopen(r, timeout=20) as x:
-            return x.status, x.read().decode()
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
 
 
 def guard():

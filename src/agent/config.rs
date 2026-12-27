@@ -25,7 +25,8 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Guarded {
     pub name: String,
-    /// Also "mariadb" and "valkey", which work like mysql and redis, and "r2", "b2" and "spaces", which work like s3.
+    /// Also "mariadb" and "valkey", which work like mysql and redis, and "r2", "b2", "spaces", "minio" and "silo",
+    /// which work like s3.
     pub kind: String,
     /// For databases: how the agent signs in to make accounts. `${NAME}` is replaced by an environment variable.
     pub url: String,

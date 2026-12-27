@@ -106,14 +106,14 @@ If a recording can't be written, for example because the disk is full, nothing i
 For a server without an agent, take one that reaches it: `--address 10.0.0.5:22`, and set up the line that
 `pintu agent trust-ssh --print` shows as `TrustedUserCAKeys` over there.
 
-## Files in S3, R2, B2 and Spaces
+## Files in S3, R2, B2, Spaces and MinIO
 
 Each use gets a key of its own for one bucket, made with the API of the provider and deleted afterwards. People paste it into
 Cyberduck, rclone or the aws command and reach the provider directly, so there is no tunnel. `read` lists and downloads.
 `write` also uploads, replaces and deletes.
 
-This is new, and was only tested against programs that stand in for the providers. Try it with a bucket that doesn't matter first,
-and please [tell us](https://github.com/indev-id/pintu/issues) what you find.
+This is new. MinIO and Silo were tested for real, the four others only against programs that stand in for them. Try it with a
+bucket that doesn't matter first, and please [tell us](https://github.com/indev-id/pintu/issues) what you find.
 
 One agent is enough for all buckets, and it can run on the same machine as pintu. What makes the keys stays with the agent.
 
@@ -123,6 +123,7 @@ One agent is enough for all buckets, and it can run on the same machine as pintu
 | Cloudflare R2 | `r2` | A token that may make tokens | No | Yes |
 | Backblaze B2 | `b2` | A key that may make keys | Yes | Yes |
 | DigitalOcean Spaces | `spaces` | A token that may make Spaces keys | No | No |
+| MinIO, Silo | `minio`, `silo` | A user that may only open this bucket | Yes | Yes |
 
 "Ends by itself" means that the provider turns the key away after its time, even when the agent is gone. A Spaces key only
 goes away when the agent removes it.
@@ -199,9 +200,52 @@ Under **API → Tokens**, generate a token with custom scopes: only `spaces_key`
 sudo pintu agent add --kind spaces --name assets --levels read,write --bucket acme-assets --region fra1
 ```
 
+### MinIO and Silo
+
+Sign in where the `mc` command works. It asks for the password of your admin:
+
+```bash
+mc alias set files https://files.example.com:9000 YOUR-ADMIN
+```
+
+Then make a user for the agent. `acme-invoices` is the bucket. The last line shows the password once:
+
+```bash
+cat > agent-acme-invoices.json <<'END'
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:GetObject", "s3:PutObject",
+      "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+    "Resource": ["arn:aws:s3:::acme-invoices", "arn:aws:s3:::acme-invoices/*"]
+  }]
+}
+END
+mc admin policy create files agent-acme-invoices agent-acme-invoices.json
+PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -d '+/')
+echo "$PASSWORD" | mc admin user add files agent-acme-invoices
+mc admin policy attach files agent-acme-invoices --user agent-acme-invoices
+echo "User: agent-acme-invoices   Password: $PASSWORD"
+```
+
+```bash
+sudo pintu agent add --kind minio --name invoices --levels read,write --bucket acme-invoices \
+  --endpoint https://files.example.com:9000        # it asks for the name and the password of that user
+```
+
+- The user needs no other rights. In MinIO everyone may make keys for themselves, and such a key never opens more than its user
+  does. So don't give the agent an admin: `add` warns you if you do.
+- `--endpoint` is the address that people use. If the agent reaches it at another one, like `http://minio:9000` inside of Docker,
+  add that as `--api`. Without https, both also need `--tls off`.
+- For more buckets, add them to the policy and use the same user again.
+- In the console and with `mc admin accesskey ls`, each key shows the name of its person, like `pintu_budi_read_42`.
+- The open-source MinIO is no longer maintained. [Silo](https://github.com/pgsty/silo) carries it on, and works the same way with
+  `--kind silo`.
+
 ### Others
 
-Hetzner, MinIO and others can't make such keys through an API that pintu knows, so it can't guard them yet. Something that copies the
+Hetzner has no API for keys, and in RustFS a user without admin rights can't make them, so pintu can't guard these yet. Something that copies the
 IAM API of AWS may work as `s3` with `api` and `endpoint`. Nobody has tried that so far.
 
 ## Log files

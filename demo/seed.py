@@ -54,7 +54,7 @@ say("Waiting for the agents")
 
 def guarded():
     found = anna.do("GET", "/resources")
-    return found if len(found) == 18 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
+    return found if len(found) == 19 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
 
 
 found = wait(guarded, 180)
@@ -118,6 +118,7 @@ for name, rules, teams in (
     ("media", {"*": either}, []),
     ("backups", {"*": both}, ["Backend", "Finance"]),
     ("assets", {"*": free}, []),
+    ("photos", {"read": free, "write": either}, []),
     ("shop-logs", {"*": free}, []),
     ("web-1", {"ops": both}, []),
     ("reports-db", {"*": either}, []),
@@ -203,6 +204,7 @@ anna.give(user["budi"], res["catalog"], "read", 7 * DAY, "Price check for the sa
 anna.give(user["budi"], res["mailbox"], "connect", 45, "Find one mail")
 anna.give(user["budi"], res["shop-db"], "write", 30 * DAY, "Try it with DBeaver")
 anna.give(user["budi"], res["invoices"], "read", 30 * DAY, "Try it with a program for files")
+anna.give(user["budi"], res["photos"], "write", 30 * DAY, "Try it with Cyberduck")
 anna.give(user["cici"], res["orders-db"], "read", None, "On call")
 anna.give(user["gita"], res["shop-db"], "read", None, "Counts the stock every week")
 anna.give(user["gita"], res["cache"], "write", 30 * DAY, "Clears pages after a price change")

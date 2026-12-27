@@ -3,6 +3,8 @@
 
 use super::config::{Guarded, Place};
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::ChaCha20Poly1305;
 use hmac::{Hmac, KeyInit, Mac};
 use pintu_core::proto::{Credentials, Kind, Start};
 use reqwest::{Client, RequestBuilder, StatusCode};
@@ -18,6 +20,8 @@ enum Provider {
     Cloudflare,
     Backblaze,
     DigitalOcean,
+    /// A server of your own: MinIO, or one that has the same API for keys.
+    Own(&'static str),
 }
 use Provider::*;
 
@@ -27,6 +31,8 @@ impl Provider {
             "r2" => Cloudflare,
             "b2" => Backblaze,
             "spaces" => DigitalOcean,
+            "minio" => Own("MinIO"),
+            "silo" => Own("Silo"),
             _ => Aws,
         }
     }
@@ -36,14 +42,20 @@ impl Provider {
             Cloudflare => "Cloudflare",
             Backblaze => "Backblaze",
             DigitalOcean => "DigitalOcean",
+            Own(name) => name,
         }
     }
-    fn api(self) -> &'static str {
-        match self {
+    /// What makes the keys. With your own server, that is the one that has the files.
+    fn api(r: &Guarded) -> &str {
+        if !r.api.is_empty() {
+            return r.api.trim_end_matches('/');
+        }
+        match Provider::of(r) {
             Aws => "https://iam.amazonaws.com",
             Cloudflare => "https://api.cloudflare.com/client/v4",
             Backblaze => "https://api.backblazeb2.com",
             DigitalOcean => "https://api.digitalocean.com",
+            Own(_) => r.endpoint.trim_end_matches('/'),
         }
     }
 }
@@ -59,18 +71,22 @@ pub fn verify(r: &Guarded) -> Result<()> {
     let (p, name) = (Provider::of(r), &r.name);
     ensure!((3..=63).contains(&r.bucket.len()) && plain(&r.bucket, b"-.") && !r.bucket.contains(".."), "{name}: set bucket to the name of the bucket, without s3:// and without a folder");
     if !r.folder.is_empty() {
-        ensure!(matches!(p, Aws | Backblaze), "{name}: keys of {} are for a whole bucket, so leave folder out", p.name());
+        ensure!(matches!(p, Aws | Backblaze | Own(_)), "{name}: keys of {} are for a whole bucket, so leave folder out", p.name());
         ensure!(r.folder.ends_with('/') && !r.folder.starts_with('/'), "{name}: write folder like 2026/invoices/, with a / at the end only");
         ensure!(r.folder.len() <= 256 && plain(&r.folder, b"/-_.= "), "{name}: folder can have letters, digits, spaces and / - _ . =");
     }
     ensure!(!r.secret.is_empty(), "{name}: set secret to what may make keys at {}", p.name());
     match p {
-        Aws | Backblaze => ensure!(!r.key.is_empty(), "{name}: set key to the name of the key that may make others"),
+        Aws | Backblaze | Own(_) => ensure!(!r.key.is_empty(), "{name}: set key to the name of the key that may make others"),
         Cloudflare => ensure!(r.account.len() == 32 && r.account.bytes().all(|b| b.is_ascii_hexdigit()), "{name}: set account to the number of your Cloudflare account, 32 letters and digits"),
         DigitalOcean => {}
     }
     if matches!(p, Aws | DigitalOcean) {
         ensure!(!r.region.is_empty() && plain(&r.region, b"-"), "{name}: set region, like {}", if p == Aws { "eu-central-1" } else { "fra1" });
+    }
+    if let Own(who) = p {
+        ensure!(!r.endpoint.is_empty(), "{name}: set endpoint to the address of {who}, like https://files.example.com:9000");
+        ensure!(plain(&r.region, b"-"), "{name}: region can have letters, digits and -");
     }
     ensure!(p != Aws || !r.api.is_empty() || !(r.region.starts_with("cn-") || r.region.starts_with("us-gov-")), "{name}: pintu can't make keys in {} yet", r.region);
     ensure!(r.jurisdiction.is_empty() || (p == Cloudflare && ["eu", "us", "fedramp"].contains(&r.jurisdiction.as_str())), "{name}: jurisdiction is only for r2, and is eu, us or fedramp");
@@ -90,15 +106,16 @@ pub fn shown(r: &Guarded) -> String {
 
 /// Where the keys are. It says when the settings lead somewhere else, where a key wouldn't be found anymore.
 pub fn place(r: &Guarded) -> Place {
-    let api = if r.api.is_empty() { Provider::of(r).api() } else { &r.api };
-    Place { kind: Kind::S3, address: format!("{api}#{}", r.account), database: r.bucket.clone() }
+    // With MinIO, only the user who made a key can remove it.
+    let whose = if matches!(Provider::of(r), Own(_)) { &r.key } else { &r.account };
+    Place { kind: Kind::S3, address: format!("{}#{whose}", Provider::api(r)), database: r.bucket.clone() }
 }
 
 // ---- the three things that every kind can do
 
-pub async fn create(r: &Guarded, s: &Start, account: &str, c: &mut Credentials) -> Result<()> {
+pub async fn create(r: &Guarded, s: &Start, account: &str, key: &str, c: &mut Credentials) -> Result<()> {
     let began = Instant::now();
-    let k = make(r, account, &s.level, s.expires_at).await?;
+    let k = make(r, account, key, &s.level, s.expires_at).await?;
     // The key is new, so whatever says no may only not know it yet. Better to wait here than to hand out a key that fails.
     settle(r, &k, began + Duration::from_secs(13)).await?;
     (c.access_key, c.password, c.endpoint, c.region) = (k.id, k.secret, k.endpoint, k.region);
@@ -106,20 +123,21 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, c: &mut Credentials) 
     Ok(())
 }
 
-pub async fn remove(r: &Guarded, account: &str) -> Result<()> {
+pub async fn remove(r: &Guarded, account: &str, key: &str) -> Result<()> {
     let h = Http::new(r)?;
     // A provider may not list yet what was made a moment ago, so when nothing is there, look a second time.
-    if !take(&h, account).await? {
+    if !take(&h, account, key).await? {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        take(&h, account).await?;
+        take(&h, account, key).await?;
     }
     Ok(())
 }
 
 /// Says whether there was something to remove.
-async fn take(h: &Http, account: &str) -> Result<bool> {
+async fn take(h: &Http, account: &str, key: &str) -> Result<bool> {
     let ids = match h.who {
         Aws => return aws_remove(h, account).await,
+        Own(_) => return own_remove(h, key).await,
         Cloudflare => cloudflare_ids(h, account).await?,
         DigitalOcean => digitalocean_ids(h, account).await?,
         Backblaze => {
@@ -142,18 +160,28 @@ async fn take(h: &Http, account: &str) -> Result<bool> {
 pub async fn check(r: &Guarded) -> Result<String> {
     // A number by chance and not the time: two agents can try at the same moment, and one would remove the key of the other.
     let number = u64::from_be_bytes(pintu_core::random_bytes()) % 1_000_000_000_000_000;
-    let account = super::guard::account_name("pintu", "check", "read", number as i64);
+    let (account, key) = (super::guard::account_name("pintu", "check", "read", number as i64), key_id(r));
     let tried = async {
-        let k = make(r, &account, "read", pintu_core::now_ms() + 5 * 60_000).await?;
-        settle(r, &k, Instant::now() + Duration::from_secs(20)).await
+        let k = make(r, &account, &key, "read", pintu_core::now_ms() + 5 * 60_000).await?;
+        // Your own server knows a new key at once, or nearly.
+        let patience = if matches!(Provider::of(r), Own(_)) { 5 } else { 20 };
+        settle(r, &k, Instant::now() + Duration::from_secs(patience)).await
     };
     let tried = tried.await;
-    let gone = remove(r, &account).await;
+    let gone = remove(r, &account, &key).await;
     let ready = tried?;
     gone.with_context(|| format!("made the key {account} to try it, but can't remove it. Delete it by hand"))?;
+    if let (Own(who), false) = (Provider::of(r), ready) {
+        bail!("{who} makes keys for the user {}, but they can't open the bucket {}. Is there such a bucket, and does the policy of that user allow it?", r.key, shown(r));
+    }
     let mut out = String::from(if ready { "made a key, used it, and removed it" } else { "made a key and removed it, but could not use it in time" });
     if Provider::of(r) == Aws && r.boundary.is_empty() {
         out += ". Without a boundary, whoever finds the key of this agent can give themselves every right in your AWS account";
+    }
+    if let Own(who) = Provider::of(r) {
+        if own_is_admin(&Http::new(r)?).await {
+            out += &format!(". The user of this agent is an admin of {who}. One that may only open this bucket is enough, and safer");
+        }
     }
     Ok(out)
 }
@@ -166,7 +194,7 @@ struct Key {
     region: String,
 }
 
-async fn make(r: &Guarded, account: &str, level: &str, expires_at: i64) -> Result<Key> {
+async fn make(r: &Guarded, account: &str, key: &str, level: &str, expires_at: i64) -> Result<Key> {
     let h = Http::new(r)?;
     let p = Provider::of(r);
     let end = chrono::DateTime::from_timestamp_millis(expires_at).context("that is no time")?.format("%Y-%m-%dT%H:%M:%SZ").to_string();
@@ -175,6 +203,10 @@ async fn make(r: &Guarded, account: &str, level: &str, expires_at: i64) -> Resul
         Aws => {
             let (id, secret) = aws_make(&h, account, level, &end).await?;
             Key { id, secret, endpoint: at(format!("https://s3.{}.amazonaws.com", r.region)), region: r.region.clone() }
+        }
+        Own(_) => {
+            let (id, secret) = own_make(&h, account, key, level, &end).await?;
+            Key { id, secret, endpoint: at(String::new()), region: own_region(r).into() }
         }
         Cloudflare => {
             let wanted = if level == "write" { "Workers R2 Storage Bucket Item Write" } else { "Workers R2 Storage Bucket Item Read" };
@@ -219,14 +251,16 @@ async fn make(r: &Guarded, account: &str, level: &str, expires_at: i64) -> Resul
 /// Wait until the key works, for as long as there is time. Says whether it did. An error is one that waiting can't mend.
 async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
     let h = Http::new(r)?;
-    let host = k.endpoint.split_once("://").map(|(_, h)| h).unwrap_or_default();
+    // Inside of Docker, for example, the agent reaches your own server at another address than people do.
+    let at = if matches!(h.who, Own(_)) { h.api.as_str() } else { k.endpoint.as_str() };
+    let host = at.split_once("://").map(|(_, h)| h).unwrap_or_default();
     let (path, query) = (format!("/{}", r.bucket), format!("list-type=2&max-keys=1&prefix={}", percent(&r.folder)));
     loop {
         let date = now();
         let nothing = hex::encode(Sha256::digest(b""));
         let sign = Signer { id: &k.id, secret: &k.secret, region: &k.region, service: "s3" };
         let auth = sign.header("GET", &path, &query, &[("host", host), ("x-amz-content-sha256", &nothing), ("x-amz-date", &date)], b"");
-        let ask = h.web.get(format!("{}{path}?{query}", k.endpoint)).header("x-amz-content-sha256", nothing).header("x-amz-date", date).header("authorization", auth);
+        let ask = h.web.get(format!("{at}{path}?{query}")).header("x-amz-content-sha256", nothing).header("x-amz-date", date).header("authorization", auth);
         match ask.send().await {
             Ok(a) if a.status().is_success() => return Ok(true),
             Ok(a) => {
@@ -245,7 +279,7 @@ async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
             }
             // People reach it from elsewhere, so it is no reason to refuse them that this machine can't.
             Err(e) => {
-                tracing::warn!("{}: can't reach {} from here to try the key: {}", r.name, k.endpoint, e.without_url());
+                tracing::warn!("{}: can't reach {at} from here to try the key: {}", r.name, e.without_url());
                 return Ok(false);
             }
         }
@@ -274,8 +308,7 @@ impl Http {
                 web = web.add_root_certificate(c);
             }
         }
-        let api = if r.api.is_empty() { who.api() } else { r.api.trim_end_matches('/') };
-        Ok(Http { web: web.build()?, who, api: api.into(), id: r.filled(&r.key)?, secret: r.filled(&r.secret)?, r: r.clone() })
+        Ok(Http { web: web.build()?, who, api: Provider::api(r).into(), id: r.filled(&r.key)?, secret: r.filled(&r.secret)?, r: r.clone() })
     }
     fn get(&self, path: &str) -> RequestBuilder {
         self.web.get(format!("{}{path}", self.api)).bearer_auth(&self.secret)
@@ -395,6 +428,90 @@ impl Backblazed {
     }
 }
 
+// ---- MinIO, and others with its API: a key below the user of the agent, which can never do more than that user
+
+/// The body as MinIO wants it, also with https: locked with the secret of whoever asks. First what the lock was made
+/// from, then the text in one piece.
+fn locked(secret: &str, text: &[u8]) -> Result<Vec<u8>> {
+    // Longer ones would have to come in several pieces.
+    ensure!(text.len() <= 16 * 1024, "that is too long for one request");
+    let (salt, nonce) = (pintu_core::random_bytes::<32>(), pintu_core::random_bytes::<8>());
+    let mut key = [0u8; 32];
+    let how = argon2::Params::new(64 * 1024, 1, 4, Some(32)).map_err(|e| anyhow!("{e}"))?;
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, how).hash_password_into(secret.as_bytes(), &salt, &mut key).map_err(|e| anyhow!("{e}"))?;
+    let lock = ChaCha20Poly1305::new(&key.into());
+    let seal = |number: u8, text: &[u8], tied: &[u8]| {
+        let mut n = [0u8; 12];
+        n[..8].copy_from_slice(&nonce);
+        n[8] = number;
+        lock.encrypt(&n.into(), Payload { msg: text, aad: tied }).map_err(|_| anyhow!("can't lock the request"))
+    };
+    // Every piece is tied to this, and to whether it is the last one.
+    let tied = [&[LAST][..], &seal(0, b"", b"")?].concat();
+    Ok([&salt[..], &[ARGON2ID_CHACHA20], &nonce, &seal(1, text, &tied)?].concat())
+}
+const ARGON2ID_CHACHA20: u8 = 1;
+const LAST: u8 = 0x80;
+
+/// The id for a new key, where the agent has to choose one. MinIO takes 20 characters, too few for the name of the account,
+/// but its console shows that too. By chance, because MinIO lets every key delete others of the same user if it knows
+/// their id.
+pub fn key_id(r: &Guarded) -> String {
+    if !matches!(Provider::of(r), Own(_)) {
+        return String::new();
+    }
+    format!("pintu{}", pintu_core::random_text(15, b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"))
+}
+fn own_region(r: &Guarded) -> &str {
+    if r.region.is_empty() { "us-east-1" } else { &r.region }
+}
+
+async fn own_make(h: &Http, account: &str, id: &str, level: &str, end: &str) -> Result<(String, String)> {
+    let secret = pintu_core::random_password();
+    let mut rights = policy(&h.r.bucket, &h.r.folder, level, end);
+    // Up to October 2025, MinIO let every key make another one without its limits. Only a clear no stopped it.
+    if let Some(all) = rights["Statement"].as_array_mut() {
+        all.push(json!({ "Effect": "Deny", "Action": ["admin:*"] }));
+    }
+    // The policy ends to the second. The key itself has to last 15 minutes or more, and the clock there can be ahead by
+    // as much, so for a short time it ends later. That only clears it away when nobody else does.
+    let gone = (chrono::Utc::now() + chrono::Duration::minutes(31)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let ask = json!({ "accessKey": id, "secretKey": secret, "name": account, "expiration": gone.as_str().max(end), "policy": rights });
+    let with = h.secret.clone();
+    // Making the lock takes a moment on purpose.
+    let body = tokio::task::spawn_blocking(move || locked(&with, ask.to_string().as_bytes())).await??;
+    own(h, reqwest::Method::PUT, "add-service-account", "", body).await?;
+    Ok((id.into(), secret))
+}
+
+async fn own_remove(h: &Http, id: &str) -> Result<bool> {
+    // The same code also stands for "not allowed", and then the key is still there.
+    let unknown = |r: &Refusal| r.status == StatusCode::NOT_FOUND && r.code == "XMinioInvalidIAMCredentials";
+    match own(h, reqwest::Method::DELETE, "delete-service-account", &format!("accessKey={}", percent(id)), vec![]).await {
+        Err(e) if e.downcast_ref::<Refusal>().is_some_and(unknown) => Ok(false),
+        x => x.map(|_| true),
+    }
+}
+
+async fn own_is_admin(h: &Http) -> bool {
+    own(h, reqwest::Method::GET, "list-users", "", vec![]).await.is_ok()
+}
+
+async fn own(h: &Http, method: reqwest::Method, what: &str, query: &str, body: Vec<u8>) -> Result<()> {
+    let (date, host, path) = (now(), h.api.split_once("://").map(|(_, r)| r).unwrap_or_default(), format!("/minio/admin/v3/{what}"));
+    let hash = hex::encode(Sha256::digest(&body));
+    let sign = Signer { id: &h.id, secret: &h.secret, region: own_region(&h.r), service: "s3" };
+    let auth = sign.header(method.as_str(), &path, query, &[("host", host), ("x-amz-content-sha256", &hash), ("x-amz-date", &date)], &body);
+    let q = h.web.request(method, format!("{}{path}?{query}", h.api)).header("x-amz-content-sha256", hash).header("x-amz-date", date).header("authorization", auth).body(body);
+    let (status, text) = h.send(q).await?;
+    if status.is_success() {
+        return Ok(());
+    }
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    let part = |k: &str| v[k].as_str().map(String::from).or_else(|| tag(&text, k));
+    Err(Refusal { who: h.who.name(), status, code: part("Code").unwrap_or_else(|| status.as_u16().to_string()), text: part("Message").unwrap_or_else(|| "no reason given".into()) }.into())
+}
+
 // ---- AWS: a user with one key and one policy
 
 /// Its users stay apart from yours, and the agent needs no rights for others.
@@ -408,7 +525,10 @@ fn policy(bucket: &str, folder: &str, level: &str, end: &str) -> Value {
     let mut names = vec!["s3:ListBucket"];
     if level == "write" {
         files.extend(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"]);
-        names.push("s3:ListBucketMultipartUploads");
+        // This list can't be limited to a folder: AWS would ignore that, and MinIO refuses the policy.
+        if folder.is_empty() {
+            names.push("s3:ListBucketMultipartUploads");
+        }
     }
     let time = json!({ "aws:CurrentTime": end });
     let mut look = json!({ "DateLessThan": time });
@@ -450,15 +570,17 @@ async fn aws_remove(h: &Http, account: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// What AWS says no with, like NoSuchEntity.
+/// What a provider says no with, like NoSuchEntity.
 #[derive(Debug)]
 struct Refusal {
+    who: &'static str,
+    status: StatusCode,
     code: String,
     text: String,
 }
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "AWS refuses: {} ({})", self.text, self.code)
+        write!(f, "{} refuses: {} ({})", self.who, self.text, self.code)
     }
 }
 impl std::error::Error for Refusal {}
@@ -494,7 +616,7 @@ async fn iam(h: &Http, action: &str, more: &[(&str, &str)]) -> Result<String> {
     if status.is_success() {
         return Ok(text);
     }
-    Err(Refusal { code: tag(&text, "Code").unwrap_or_else(|| status.as_u16().to_string()), text: tag(&text, "Message").unwrap_or_else(|| "no reason given".into()) }.into())
+    Err(Refusal { who: h.who.name(), status, code: tag(&text, "Code").unwrap_or_else(|| status.as_u16().to_string()), text: tag(&text, "Message").unwrap_or_else(|| "no reason given".into()) }.into())
 }
 
 /// All that stands between <name> and </name>. The answers of AWS are this simple.
@@ -575,6 +697,13 @@ mod tests {
     #[test]
     fn settings_cant_widen_a_policy() {
         assert!(["s3", "r2", "b2", "spaces"].iter().all(|k| verify(&bucket(k)).is_ok()));
+        let mut own = bucket("minio");
+        assert!(verify(&own).unwrap_err().to_string().contains("address of MinIO"));
+        own.endpoint = "https://files.acme.test:9000/".into();
+        own.region.clear();
+        assert!(verify(&own).is_ok() && Provider::api(&own) == "https://files.acme.test:9000");
+        own.endpoint = "http://files.acme.test:9000".into();
+        assert!(verify(&own).unwrap_err().to_string().contains("https://"));
         let mut r = bucket("s3");
         for bad in ["", "ab", "acme/*", "acme*", "a..b", "${aws:username}", "s3://acme", "acme\"x"] {
             r.bucket = bad.into();
@@ -603,6 +732,22 @@ mod tests {
         assert!(verify(&r).is_err());
     }
 
+    /// Opens it again the way MinIO does.
+    #[test]
+    fn locks_a_request_for_minio() {
+        let x = locked("maker-secret", b"{\"name\":\"x\"}").unwrap();
+        assert_eq!((x.len(), x[32]), (32 + 1 + 8 + 12 + 16, 1));
+        let mut key = [0u8; 32];
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, argon2::Params::new(65536, 1, 4, None).unwrap()).hash_password_into(b"maker-secret", &x[..32], &mut key).unwrap();
+        let lock = ChaCha20Poly1305::new(&key.into());
+        let nonce = |n: u8| <[u8; 12]>::try_from([&x[33..41], &[n, 0, 0, 0]].concat()).unwrap();
+        let tied = [vec![0x80], lock.encrypt(&nonce(0).into(), &b""[..]).unwrap()].concat();
+        assert_eq!(lock.decrypt(&nonce(1).into(), Payload { msg: &x[41..], aad: &tied }).unwrap(), b"{\"name\":\"x\"}");
+        assert!(locked("s", &[0; 20_000]).is_err());
+        let own = bucket("minio");
+        assert!(key_id(&own) != key_id(&own) && key_id(&own).len() == 20 && key_id(&bucket("s3")).is_empty());
+    }
+
     #[test]
     fn knows_the_last_page() {
         let page = |n: usize| vec![Value::Null; n];
@@ -625,5 +770,8 @@ mod tests {
         assert!(place(&a) == place(&b));
         b.account = "f".repeat(32);
         assert!(place(&a) != place(&b) && place(&bucket("s3")) != place(&a));
+        let (a, mut b) = (bucket("minio"), bucket("minio"));
+        b.key = "someone else".into();
+        assert!(place(&a) != place(&b));
     }
 }

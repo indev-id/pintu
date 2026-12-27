@@ -1,5 +1,6 @@
 """What the tests share. Only the standard library, docker and the pintu binary are needed."""
-import base64, hashlib, hmac, json, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, hashlib, hmac, json, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BIN = os.environ.get("PINTU_BIN", str(ROOT / "target/debug/pintu"))
@@ -65,6 +66,30 @@ def container(name, image, port, *args, env=(), cmd=()):
     docker("run", "-d", "--rm", "--name", full, "-p", f"127.0.0.1:{here}:{port}", *known, *[x for e in env for x in ("-e", e)], *args, image, *cmd)
     containers.append(full)
     return full, here
+
+
+def signature(secret, day, region, service, text):
+    key = f"AWS4{secret}".encode()
+    for part in (day, region, service, "aws4_request"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+
+
+def files(c, method, bucket, name="", data=b"", **query):
+    """What a program does with a key for storage. Gives back the status and what came."""
+    path = urllib.parse.quote(f"/{bucket}" + (f"/{name}" if name else ""))
+    q = "&".join(f"{k.replace('_', '-')}={urllib.parse.quote(v, safe='-_.~')}" for k, v in sorted(query.items()))
+    host, date, body = c["endpoint"].split("//")[1], datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"), hashlib.sha256(data).hexdigest()
+    names = "host;x-amz-content-sha256;x-amz-date"
+    text = f"{method}\n{path}\n{q}\nhost:{host}\nx-amz-content-sha256:{body}\nx-amz-date:{date}\n\n{names}\n{body}"
+    scope = f"{date[:8]}/{c['region']}/s3/aws4_request"
+    sig = signature(c["password"], date[:8], c["region"], "s3", f"AWS4-HMAC-SHA256\n{date}\n{scope}\n{hashlib.sha256(text.encode()).hexdigest()}")
+    r = urllib.request.Request(f"{c['endpoint']}{path}" + (f"?{q}" if q else ""), data or None, {"x-amz-date": date, "x-amz-content-sha256": body, "authorization": f"AWS4-HMAC-SHA256 Credential={c['access_key']}/{scope}, SignedHeaders={names}, Signature={sig}"}, method=method)
+    try:
+        with urllib.request.urlopen(r, timeout=20) as x:
+            return x.status, x.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
 
 
 doors = set()

@@ -50,6 +50,7 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 | `media` | Cloudflare R2 | Cici or Anna |
 | `backups` | Backblaze B2 | Cici and an admin, both. Only for Backend and Finance |
 | `assets` | DigitalOcean Spaces | Nobody has to |
+| `photos` | MinIO | `read`: nobody has to. `write`: Cici or Anna |
 | `web-1` | Linux server, recorded | `deploy`: an admin. `ops`: Cici and an admin |
 | `shop-logs` | Log files | Nobody has to |
 | `mailbox` | Any port | An admin |
@@ -76,8 +77,9 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 5. Press Ctrl-C, and see under **Access** as Anna that the account is gone.
 6. As Budi, run `target/debug/pintu ssh deploy@web-1`, look around and type `exit`. Then read what you did as Anna, under **Recordings**.
 
-7. As Budi, choose **Connect** on `invoices`, then **Make a key now**. If you have the aws command, open **For the AWS command line** and
-   paste it into a terminal. The four buckets are made up: [cloud.py](cloud.py) stands in for Amazon and the others at
+7. As Budi, choose **Connect** on `photos`, then **Make a key now**. Paste it into Cyberduck or another program for S3, or open
+   **For the AWS command line** and paste that into a terminal. `photos` is in a real MinIO, at http://localhost:3929.
+   The other four buckets are made up: [cloud.py](cloud.py) stands in for Amazon, Cloudflare, Backblaze and DigitalOcean at
    http://localhost:3928, and forgets everything when it stops.
 
 The past weeks are made up, so there is something to see in **Metrics** and **History**. The audit log and the recordings are real, so they only start today.

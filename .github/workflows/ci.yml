@@ -27,12 +27,12 @@ jobs:
           sh -n install.sh && shellcheck -s sh install.sh
 
   # Each against the real program: people (messages, codes and rules), record (recordings, with a real sshd),
-  # storage (keys for files, with a stand-in for the providers), e2e (real databases and a real sshd),
-  # tls (encrypted connections to databases), install (a Debian with systemd).
+  # storage (keys for files, with a stand-in for the providers), minio (the same with a real MinIO and Silo),
+  # e2e (real databases and a real sshd), tls (encrypted connections to databases), install (a Debian with systemd).
   live:
     strategy:
       fail-fast: false
-      matrix: { suite: [people, record, storage, e2e, tls, install] }
+      matrix: { suite: [people, record, storage, minio, e2e, tls, install] }
     runs-on: ubuntu-latest
     env:
       TARGET: x86_64-unknown-linux-musl

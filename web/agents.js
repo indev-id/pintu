@@ -37,6 +37,33 @@ aws iam put-user-policy --user-name ${maker(v)} --policy-name pintu --policy-doc
 }'
 aws iam create-access-key --user-name ${maker(v)}`;
 };
+/** A user of their own server that may only open this bucket. Whatever keys it makes can't do more either. */
+const ownSetup = (v) => {
+  const bucket = v.bucket || 'acme-invoices', name = maker(v);
+  return `cat > ${name}.json <<'END'
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:GetObject", "s3:PutObject",
+      "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+    "Resource": ["arn:aws:s3:::${bucket}", "arn:aws:s3:::${bucket}/*"]
+  }]
+}
+END
+mc admin policy create files ${name} ${name}.json
+PASSWORD=$(head -c 24 /dev/urandom | base64 | tr -d '+/')
+echo "$PASSWORD" | mc admin user add files ${name}
+mc admin policy attach files ${name} --user ${name}
+echo "User: ${name}   Password: $PASSWORD"`;
+};
+const OWN = 'https://files.example.com:9000';
+const own = (key, name) => ({
+  key, kind: 's3', name, group: 'Files', text: KEYS, sample: 'invoices', levels: ['read', 'write'],
+  needs: [BUCKET, ['endpoint', 'Its address', `For example: ${OWN}`, 'As people reach it, because they use their key there directly.'], FOLDER], secret: 'the name and the password of that user', flags: (v) => ({ tls: v.endpoint.startsWith('http://') ? 'off' : '' }),
+  account: { title: `Make a user for the agent in ${name}`, lang: 'bash', where: 'Run this where the mc command works. The user can only open this bucket, and no key that it makes can do more. The last line shows its password once, for the next step.',
+    first: ['Sign in as an admin. It asks for your password', (v) => `mc alias set files ${sh(v.endpoint || OWN)} YOUR-ADMIN`], code: ownSetup },
+});
 const maker = (v) => `agent-${v.bucket || 'acme-invoices'}`.slice(0, 64);
 const edge = (v) => `pintu-${v.bucket || 'acme-invoices'}`;
 /** What storage needs to know: [name, label, placeholder, hint, may be left out]. */
@@ -55,6 +82,7 @@ const sqlUrl = (scheme, port, db) => (v) => `${scheme}://pintu_admin:PASSWORD@${
  * One entry is one card in the catalog, and brings its own form and steps. To guard something new, add it here.
  *   words   what people may type to find it      port, db, levels   which fields the form has
  *   account what pintu needs inside of it         url    what to paste when the agent asks for the address
+ *           first: [title, command], for one that asks for something, because a paste would not survive that
  *   needs   storage: more fields, which go into the command under the same names      secret   what the agent asks for
  */
 const PROVIDERS = [
@@ -94,6 +122,8 @@ db.createUser({
   { key: 'spaces', kind: 's3', name: 'DigitalOcean Spaces', group: 'Files', text: KEYS, words: 's3 bucket storage object files', sample: 'assets', levels: ['read', 'write'],
     needs: [BUCKET, ['region', 'Region', 'For example: fra1']], secret: 'the token',
     ready: 'In the DigitalOcean control panel, open API, Tokens, and generate a token with custom scopes. Choose only spaces_key, with read, create, create_credentials and delete. Keys of DigitalOcean have no end of their own, so the agent has to be running to remove them in time.' },
+  { ...own('minio', 'MinIO'), words: 's3 bucket storage object files self hosted own server' },
+  { ...own('silo', 'Silo'), words: 's3 bucket storage object files self hosted own server minio' },
   { key: 'tcp', name: 'Any other port', group: 'Everything else', text: 'Opens the way to a program, like Grafana or an admin page.', words: 'tcp port web grafana http tunnel', sample: 'grafana' },
 ];
 const provider = (key) => PROVIDERS.find((p) => p.key === key);
@@ -260,7 +290,7 @@ export async function viewGuardKind({ root, params }) {
   if (!p) { root.innerHTML = String(page(empty('search', 'Not found', "pintu can't guard this yet.", html`<a class="btn" href="/agents/guard">See what it can guard</a>`))); return null; }
   const first = await both(), had = new Set(first.here.map((r) => r.id)), q = new URLSearchParams(location.search);
   const start = first.agents.find((a) => a.id === +q.get('agent')) || first.agents.find((a) => a.online) || first.agents[0];
-  const v = { agent: start?.id, docker: q.has('docker'), name: '', host: '', db: '', users: '', files: '', note: '', bucket: '', region: '', account: '', folder: '', record: true, levels: (p.levels || []).filter((l) => l !== 'schema') };
+  const v = { agent: start?.id, docker: q.has('docker'), name: '', host: '', db: '', users: '', files: '', note: '', bucket: '', region: '', account: '', endpoint: '', folder: '', record: true, levels: (p.levels || []).filter((l) => l !== 'schema') };
   on(root, 'input', '.guide [type=text]', (_, i) => { v[i.name] = i.value.trim(); repaint(root); });
   on(root, 'change', '.guide [name=levels]', () => { v.levels = $$('.guide [name=levels]:checked', root).map((i) => i.value); repaint(root); });
   on(root, 'change', '.guide [name=agent]', (_, s) => { v.agent = +s.value; repaint(root); });
@@ -298,7 +328,7 @@ export async function viewGuardKind({ root, params }) {
   const stop = await live(root, both, ({ agents, here }) => {
     const fresh = here.find((r) => !had.has(r.id)), name = agents.find((a) => a.id === v.agent)?.name, machine = name || 'the machine of the agent';
     const steps = [['Describe it', 'What you fill in here goes into the commands below. Nothing is saved, and no password is asked.', describe(agents), 'now']];
-    if (p.account) steps.push(p.needs ? [`Make a key for the agent at ${p.name}`, p.account.where, codeBlock(p.account.code(v), p.account.lang, { title: 'On the command line' })]
+    if (p.account) steps.push(p.needs ? [p.account.title || `Make a key for the agent at ${p.name}`, p.account.where, html`${p.account.first ? codeBlock(p.account.first[1](v), p.account.lang, { title: p.account.first[0] }) : ''}${codeBlock(p.account.code(v), p.account.lang, { title: p.account.first ? 'Then make the user' : 'On the command line' })}`]
       : [`Make an account for pintu in ${p.name}`, `${p.account.where} Choose a long password of letters and digits, and keep it for the next step.`, codeBlock(p.account.code(v), p.account.lang, { title: `In ${p.name}` })]);
     if (p.ready) steps.push([p.needs ? `Make a token for the agent at ${p.name}` : 'Have its password at hand', p.ready, '']);
     const how = p.needs ? `It asks for ${p.secret}. What you paste stays on that machine: pintu never sees it. Then it makes a key, uses it once and removes it, to see that everything works.` : p.url ? 'It asks for the address, which you paste with the real password in it. The password stays on that machine: pintu never sees it.' : 'It tries whether it works before it adds it.';

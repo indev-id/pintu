@@ -49,7 +49,7 @@ pub struct Storage {
     /// Storage: the bucket.
     #[arg(long)]
     bucket: Option<String>,
-    /// s3 and b2: only this folder in it, like 2026/invoices/.
+    /// Not for r2 and spaces: only this folder in it, like 2026/invoices/.
     #[arg(long)]
     folder: Option<String>,
     /// s3 and spaces: like eu-central-1.
@@ -61,19 +61,19 @@ pub struct Storage {
     /// r2: eu, us or fedramp, when the bucket was made there.
     #[arg(long)]
     jurisdiction: Option<String>,
-    /// s3 and b2: the name of the key that may make others.
+    /// s3 and b2: the name of the key that may make others. minio and silo: the user of this agent.
     #[arg(long)]
     key: Option<String>,
-    /// Storage: its secret, or the token. Asks if you leave it out.
+    /// Storage: its secret, password or token. Asks if you leave it out.
     #[arg(long, env = "PINTU_STORAGE_SECRET", hide_env_values = true)]
     secret: Option<String>,
     /// s3: the policy that no key can go beyond, like arn:aws:iam::123456789012:policy/pintu-boundary.
     #[arg(long)]
     boundary: Option<String>,
-    /// For others with the same API as AWS: what makes the keys.
+    /// When it is not where it usually is: what makes the keys.
     #[arg(long)]
     api: Option<String>,
-    /// And what has the files.
+    /// And what has the files. minio and silo: the address of the server, like https://files.example.com:9000.
     #[arg(long)]
     endpoint: Option<String>,
 }
@@ -203,7 +203,7 @@ async fn join(path: &Path, state: &Path, server: String, token: Option<String>, 
 async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, force: bool) -> Result<()> {
     let c = if path.exists() { Config::load(path)? } else { Config::default() };
     if r.kind.is_empty() {
-        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs, s3, r2, b2, spaces or tcp", "")?;
+        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs, s3, r2, b2, spaces, minio, silo or tcp", "")?;
     }
     let kind = Kind::parse(&r.kind).with_context(|| format!("pintu doesn't know \"{}\"", r.kind))?;
     r.kind = r.kind.trim().to_ascii_lowercase();
@@ -309,6 +309,11 @@ fn ask_storage(r: &mut Guarded) -> Result<()> {
         "b2" => {
             ask(&mut r.key, "keyID of the key that may make others", "")?;
             "Its applicationKey"
+        }
+        "minio" | "silo" => {
+            ask(&mut r.endpoint, "Its address, as people reach it, like https://files.example.com:9000", "")?;
+            ask(&mut r.key, "User of this agent there", "")?;
+            "Password of that user"
         }
         _ => {
             ask(&mut r.region, "Region, like eu-central-1", "")?;
@@ -523,8 +528,9 @@ impl Agent {
         let account = guard::account_name(&prefix, &s.handle, &s.level, s.access);
         // What couldn't be removed later isn't made.
         ensure!(!r.kind()?.has_accounts() || guard::is_ours(&account, s.access), "\"{account}\" can't be the name of an account");
-        self.journal.lock().add(Entry { access: s.access, resource: r.name.clone(), account: account.clone(), expires_at: s.expires_at, place: Some(r.place()?), visitor: r.record.then(|| Visitor::new(&s)) })?;
-        match guard::create(&r, &s, &account, &self.state).await {
+        let key = s3::key_id(&r);
+        self.journal.lock().add(Entry { access: s.access, resource: r.name.clone(), account: account.clone(), expires_at: s.expires_at, key: key.clone(), place: Some(r.place()?), visitor: r.record.then(|| Visitor::new(&s)) })?;
+        match guard::create(&r, &s, &account, &key, &self.state).await {
             Ok(c) => {
                 self.stops.lock().insert(s.access, watch::channel(false).0);
                 tracing::info!("access {}: {} on {} for {}", s.access, s.level, r.name, s.email);
@@ -533,7 +539,7 @@ impl Agent {
             Err(e) => {
                 // It may have been made halfway. After waiting in vain it can even appear later, so then look again.
                 let late = e.downcast_ref::<tokio::time::error::Elapsed>().is_some();
-                let gone = guard::remove(&r, &account, s.access).await.is_ok();
+                let gone = guard::remove(&r, &account, &key, s.access).await.is_ok();
                 if gone && !late {
                     self.journal.lock().remove(s.access)?;
                 } else {
@@ -583,7 +589,7 @@ impl Agent {
             let r = self.config.read().get(&e.resource).cloned();
             let r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
             ensure!(!moved(e, Some(&r)), "{} leads somewhere else now, so its account {} can't be removed. Set it back for a moment", e.resource, e.account);
-            guard::remove(&r, &e.account, e.access).await?;
+            guard::remove(&r, &e.account, &e.key, e.access).await?;
         }
         self.journal.lock().remove(e.access)
     }

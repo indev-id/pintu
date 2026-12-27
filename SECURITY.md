@@ -12,7 +12,7 @@ account for each system that doesn't depend on pintu.
   It names accounts itself and removes only accounts that it made.
 - **Accounts are written down before they are made**, so a crash can't leave one that nobody knows about.
 - **The end is enforced where the account is**: by the agent, also without a connection, and by PostgreSQL, sshd, Amazon S3,
-  Cloudflare R2 and Backblaze B2 themselves.
+  Cloudflare R2, Backblaze B2, MinIO and Silo themselves.
 - **Ending means ending.** Open connections are cut and running queries stopped.
 - **Accounts only work through the tunnel** in MySQL and MongoDB, unless you set `direct`.
 - **A code from the phone** at every use and every approval, and no code works twice.
@@ -37,7 +37,8 @@ account for each system that doesn't depend on pintu.
   about the reset, and it is all in the audit log. So have few admins, set up email, and send the webhook somewhere they can't change.
 - **Behind a proxy, name it** in `PINTU_PROXY` unless it runs on the same machine. Otherwise everyone behind it counts as one address.
 - **Someone with the key and the database** can write a new, matching audit log. Send the webhook elsewhere to have a copy.
-- **What makes keys for files is worth a lot.** At Amazon a boundary keeps it to your bucket. The token for Cloudflare and the key for
+- **What makes keys for files is worth a lot.** At Amazon a boundary keeps it to your bucket, and in MinIO and Silo the user of the
+  agent does, as long as it is no admin. The token for Cloudflare and the key for
   Backblaze can make others with any right in that account, because the providers have nothing smaller. Keep that agent on a machine
   that few people reach, and allow the token for Cloudflare only from its address.
 - **A key for files works from everywhere** until its end, for whoever has it, because people reach the provider directly. pintu knows
