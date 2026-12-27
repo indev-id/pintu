@@ -24,6 +24,9 @@ chown -R deploy /srv/shop && chown -R ops /srv/shop/releases
   done
 ) &
 
+# Stands in for the providers of the four buckets. At the same address for the agent and for you.
+python3 /demo/cloud.py 3928 0.0.0.0 &
+
 [ -f "$PINTU_AGENT_CONFIG" ] || python3 /demo/agents.py first
 [ -f /shared/people.json ] || python3 /demo/agents.py later &
 pintu agent trust-ssh

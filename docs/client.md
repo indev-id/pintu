@@ -39,10 +39,24 @@ These find the password in their environment. `{url}` and `{password}` work too,
 can see the password while the program runs. Any other program finds `PINTU_URL`, `PINTU_PORT`, `PINTU_USER`, `PINTU_PASSWORD` and
 `PINTU_DATABASE` in its environment.
 
+### Files
+
+```bash
+pintu connect invoices
+pintu connect invoices -- aws s3 ls {url}
+pintu connect invoices -- aws s3 cp report.pdf {url}
+```
+
+For a bucket, this shows an access key, a secret key, the endpoint, the region and the bucket, for Cyberduck, rclone or any other program
+that knows S3. There is no tunnel: you reach the provider directly. The key is deleted when you press Ctrl-C.
+
+A program that you start this way finds the key where the aws command looks for it (`AWS_ACCESS_KEY_ID` and so on), and `PINTU_URL`,
+`PINTU_BUCKET` and `PINTU_FOLDER`. `{url}` is the bucket with its folder, like `s3://acme-invoices/2026/`.
+
 ### Without a terminal
 
-Some databases can be reached without the tunnel. For those, the web page has it all: choose **Connect**, then **Make an account
-now**, and paste the address, user and password into your program. The password is shown once. The account is deleted when its time is
+Files, and some databases, can be reached without the tunnel. For those, the web page has it all: choose **Connect**, then **Make an account
+now** or **Make a key now**, and paste what it shows into your program. It is shown once, and deleted when its time is
 over, or when you end it on the start page.
 
 Whoever runs the agent turns this on for a database with [`direct`](agent.md#more-settings).

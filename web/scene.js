@@ -10,9 +10,10 @@ const ROUNDS = [
   { kind: 'ssh', name: 'web-1', who: EKO, level: 'deploy', time: 60, mode: 'any', ask: [DEWI, HADI], yes: [1], gets: 'deploy@web-1', what: 'certificate' },
   { kind: 'mongodb', name: 'catalog', who: GITA, level: 'read', time: 30, mode: 'any', ask: [CICI], yes: [0], gets: 'pintu_gita_read_43' },
   { kind: 'redis', name: 'sessions', who: BUDI, level: 'read', time: 60, mode: 'all', ask: [CICI, HADI], yes: [1, 0], gets: 'pintu_budi_read_44' },
-  { kind: 'mysql', name: 'billing-db', who: EKO, level: 'write', time: 60, mode: 'any', ask: [GITA, ANNA], yes: [0], gets: 'pintu_eko_write_45' },
+  { kind: 's3', name: 'invoices', who: DEWI, level: 'read', time: 60, mode: 'any', ask: [CICI, GITA], yes: [1], gets: 'pintu_dewi_read_45', what: 'key' },
+  { kind: 'mysql', name: 'billing-db', who: EKO, level: 'write', time: 60, mode: 'any', ask: [GITA, ANNA], yes: [0], gets: 'pintu_eko_write_46' },
   { kind: 'logs', name: 'shop-logs', who: DEWI, level: 'read', time: 240, mode: 'any', ask: [HADI], yes: [0], gets: 'shop-logs, to read', what: 'view' },
-  { kind: 'redis', brand: 'valkey', name: 'cache', who: GITA, level: 'write', time: 120, mode: 'all', ask: [ANNA, CICI], yes: [0, 1], gets: 'pintu_gita_write_46' },
+  { kind: 'redis', brand: 'valkey', name: 'cache', who: GITA, level: 'write', time: 120, mode: 'all', ask: [ANNA, CICI], yes: [0, 1], gets: 'pintu_gita_write_47' },
 ];
 const CODES = ['4821 7730', '9054 1268', '3367 8015', '7142 0596'];
 const first = ([name]) => name.split(' ')[0];

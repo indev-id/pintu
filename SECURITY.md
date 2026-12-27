@@ -7,11 +7,12 @@ account for each system that doesn't depend on pintu.
 
 ## What it is built on
 
-- **The server has no database passwords.** They stay with the agent, on your side.
+- **The server has no database passwords**, and nothing that makes keys for your files. They stay with the agent, on your side.
 - **The agent doesn't trust the server blindly.** Which systems, levels and times are possible is in its own settings.
   It names accounts itself and removes only accounts that it made.
 - **Accounts are written down before they are made**, so a crash can't leave one that nobody knows about.
-- **The end is enforced where the account is**: by the agent, also without a connection, and by PostgreSQL and sshd themselves.
+- **The end is enforced where the account is**: by the agent, also without a connection, and by PostgreSQL, sshd, Amazon S3,
+  Cloudflare R2 and Backblaze B2 themselves.
 - **Ending means ending.** Open connections are cut and running queries stopped.
 - **Accounts only work through the tunnel** in MySQL and MongoDB, unless you set `direct`.
 - **A code from the phone** at every use and every approval, and no code works twice.
@@ -36,6 +37,11 @@ account for each system that doesn't depend on pintu.
   about the reset, and it is all in the audit log. So have few admins, set up email, and send the webhook somewhere they can't change.
 - **Behind a proxy, name it** in `PINTU_PROXY` unless it runs on the same machine. Otherwise everyone behind it counts as one address.
 - **Someone with the key and the database** can write a new, matching audit log. Send the webhook elsewhere to have a copy.
+- **What makes keys for files is worth a lot.** At Amazon a boundary keeps it to your bucket. The token for Cloudflare and the key for
+  Backblaze can make others with any right in that account, because the providers have nothing smaller. Keep that agent on a machine
+  that few people reach, and allow the token for Cloudflare only from its address.
+- **A key for files works from everywhere** until its end, for whoever has it, because people reach the provider directly. pintu knows
+  who had a key and when, but not which files they opened. The logs of your provider show that, with the name of the key.
 - **pintu doesn't watch what people do** in a database. It knows who, when, what and how much. Use the audit log of your
   database for queries: the user name tells who it was.
 - **A recording shows what was on the screen, not everything that happened.** On a [recorded](docs/recordings.md) Linux server you

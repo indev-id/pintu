@@ -68,7 +68,7 @@ export async function viewResources({ root }) {
     text: (r) => `${r.name} ${kindName(r)} ${r.note} ${r.agent} ${r.levels.map((l) => l.name).join(' ')} ${r.projects.map((p) => p.name).join(' ')}`,
     none: empty('database', 'Nothing here yet', 'An agent next to your servers and databases tells pintu what there is.', isAdmin() ? html`<a class="btn primary" href="/agents/new">Add an agent</a>` : ''),
   });
-  const stop = await live(root, () => api('/resources'), (list) => page(html`${head('Resources', 'Servers, databases and logs that you can ask for.')}${find(list, resourceCards)}`, [],
+  const stop = await live(root, () => api('/resources'), (list) => page(html`${head('Resources', 'Servers, databases, files and logs that you can ask for.')}${find(list, resourceCards)}`, [],
     isAdmin() ? html`<a class="btn primary" href="/agents/guard">${ic('plus')}Add a resource</a>` : ''), { every: 60000 });
   cardButtons(root, (id) => stop.data().find((r) => r.id === id));
   return stop;

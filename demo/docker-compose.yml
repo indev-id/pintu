@@ -46,6 +46,8 @@ services:
     <<: *tools
     hostname: web-1
     command: sh /demo/web-1.sh
+    # The buckets, which people reach without a tunnel. They are made up, see cloud.py.
+    ports: ["127.0.0.1:3928:3928"]
     volumes: ["agent:/data", "shared:/shared", ".:/demo:ro"]
     depends_on:
       pintu: { condition: service_healthy }

@@ -1,5 +1,10 @@
 # Changelog
 
+## Next
+
+- Files: temporary keys for a bucket in Amazon S3, Cloudflare R2, Backblaze B2 and DigitalOcean Spaces. pintu makes a real key at the
+  provider for each use and deletes it afterwards. Update pintu itself before the agents that guard a bucket
+
 ## 0.1.0
 
 The first version: a server with a web page, an agent and a command line.

@@ -1,20 +1,49 @@
 // pintu: agents. What sits next to the servers and databases, how to put one there, and how to tell it what to guard.
 import { html, attrs, raw, $, $$, on, api, post, busy, ago, dt, ic, field, opt } from './lib.js';
-import { menu, codeBlock } from './ui.js';
+import { menu, codeBlock, sh, quoted } from './ui.js';
 import { live, repaint } from './live.js';
 import { finder } from './list.js';
 import { S, isAdmin, kindIcon, kindName, page, head, empty, note, moreButton, copyLine, remove } from './common.js';
 import { each, byProvider } from './pick.js';
 
 // ------------------------------------------------------------------ what an agent can guard
-/** Quoted, when a shell or a database needs that. */
-const quoted = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-const sh = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : quoted(s));
+/** Quoted, when a database needs that. */
 const pg = (s) => (/^[a-z_][a-z0-9_]*$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`);
 const my = (s) => (/^[a-z_][a-z0-9_]*$/i.test(s) ? s : `\`${s.replace(/`/g, '``')}\``);
 const ONE = 'Each person gets an account of their own, for read, write or schema.';
 const ALL = ['read', 'write', 'schema'];
 const LEVELS = { read: ['Read', 'Look at the data, change nothing'], write: ['Write', 'Also add, change and delete data'], schema: ['Schema', 'Also make and change tables'] };
+/** What the agent may do at AWS: make users under /pintu/ that can never do more than the boundary, and remove them again. */
+const awsSetup = (v) => {
+  const id = v.account || '123456789012', bucket = v.bucket || 'acme-invoices', users = `arn:aws:iam::${id}:user/pintu`;
+  return `aws iam create-policy --policy-name ${edge(v)} --policy-document '{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:GetObject", "s3:PutObject",
+      "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+    "Resource": ["arn:aws:s3:::${bucket}", "arn:aws:s3:::${bucket}/*"]
+  }]
+}'
+aws iam create-user --user-name ${maker(v)}
+aws iam put-user-policy --user-name ${maker(v)} --policy-name pintu --policy-document '{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": ["iam:CreateUser", "iam:PutUserPolicy"], "Resource": "${users}/*",
+      "Condition": { "StringEquals": { "iam:PermissionsBoundary": "arn:aws:iam::${id}:policy/${edge(v)}" } } },
+    { "Effect": "Allow", "Action": ["iam:CreateAccessKey", "iam:DeleteAccessKey", "iam:DeleteUserPolicy", "iam:DeleteUser"], "Resource": "${users}/*" },
+    { "Effect": "Allow", "Action": "iam:ListAccessKeys", "Resource": "${users}*" }
+  ]
+}'
+aws iam create-access-key --user-name ${maker(v)}`;
+};
+const maker = (v) => `agent-${v.bucket || 'acme-invoices'}`.slice(0, 64);
+const edge = (v) => `pintu-${v.bucket || 'acme-invoices'}`;
+/** What storage needs to know: [name, label, placeholder, hint, may be left out]. */
+const BUCKET = ['bucket', 'Bucket', 'For example: acme-invoices', 'Only its name, without s3://.'];
+const FOLDER = ['folder', 'Folder', 'For example: 2026/north/', 'The rest of the bucket then stays closed. With a / at the end.', true];
+const KEYS = 'Each person gets a key of their own for one bucket, which is deleted afterwards.';
+const FILES = { read: ['Read', 'List and download files'], write: ['Write', 'Also upload, replace and delete files'] };
 const at = (v, port) => (v.host ? (/:\d+$/.test(v.host) ? v.host : `${v.host}:${port}`) : `127.0.0.1:${port}`);
 const mysql = (maria) => ({ lang: 'sql', where: 'Run this as root in the database.', code: (v) => `CREATE USER pintu_admin IDENTIFIED BY 'CHOOSE-A-PASSWORD';
 GRANT CREATE USER, PROCESS ON *.* TO pintu_admin;
@@ -26,6 +55,7 @@ const sqlUrl = (scheme, port, db) => (v) => `${scheme}://pintu_admin:PASSWORD@${
  * One entry is one card in the catalog, and brings its own form and steps. To guard something new, add it here.
  *   words   what people may type to find it      port, db, levels   which fields the form has
  *   account what pintu needs inside of it         url    what to paste when the agent asks for the address
+ *   needs   storage: more fields, which go into the command under the same names      secret   what the agent asks for
  */
 const PROVIDERS = [
   { key: 'postgres', name: 'PostgreSQL', group: 'Databases', text: ONE, words: 'sql postgres rds aurora relational', sample: 'orders-db', port: 5432, db: 'orders', levels: ALL, url: sqlUrl('postgres', 5432, 'orders'),
@@ -52,6 +82,18 @@ db.createUser({
   { key: 'valkey', kind: 'redis', name: 'Valkey', group: 'Caches', text: 'Each person gets a user of their own.', words: 'nosql key value cache redis session', sample: 'cache', port: 6379, levels: ['read', 'write'], url: (v) => `redis://default:PASSWORD@${at(v, 6379)}`, ready: 'Valkey needs nothing extra when you use its own user default, with its password.' },
   { key: 'ssh', name: 'Linux server', group: 'Servers', text: 'Open a shell with a certificate that runs out. No keys are copied.', words: 'ssh shell terminal ubuntu debian vm host machine', sample: 'web-1' },
   { key: 'logs', name: 'Log files', group: 'Logs', text: 'Read and follow log files, without a way into the server.', words: 'logs file nginx tail syslog', sample: 'nginx-logs' },
+  { key: 's3', name: 'Amazon S3', group: 'Files', text: KEYS, words: 'aws bucket storage object files', sample: 'invoices', levels: ['read', 'write'],
+    needs: [BUCKET, ['region', 'Region', 'For example: eu-central-1'], ['account', 'AWS account number', 'For example: 123456789012', '12 digits, at the top right in the AWS console.'], FOLDER], flags: (v) => ({ account: null, boundary: `arn:aws:iam::${v.account || '123456789012'}:policy/${edge(v)}` }), secret: 'the access key ID and the secret access key',
+    account: { lang: 'bash', where: 'Run this in CloudShell, or wherever the aws command works as an admin. It makes a user that can only make keys for this bucket. The last line shows its key once, for the next step.', code: awsSetup } },
+  { key: 'r2', kind: 's3', name: 'Cloudflare R2', group: 'Files', text: KEYS, words: 's3 bucket storage object files', sample: 'media', levels: ['read', 'write'],
+    needs: [BUCKET, ['account', 'Cloudflare account number', 'For example: 0123456789abcdef0123456789abcdef', '32 letters and digits. It is in the address of your dashboard.']], secret: 'the token',
+    ready: 'In the Cloudflare dashboard, open Manage account, Account API tokens, and create a custom token with the permission Account API Tokens, Edit. Under client IP address filtering, allow only the address of the agent: this token can make others with any right in the account.' },
+  { key: 'b2', kind: 's3', name: 'Backblaze B2', group: 'Files', text: KEYS, words: 's3 bucket storage object files backup', sample: 'backups', levels: ['read', 'write'],
+    needs: [BUCKET, FOLDER], secret: 'both parts of the key',
+    account: { lang: 'bash', where: 'Run this with the command line of Backblaze, signed in with your master key. It shows the key ID and the key once, for the next step. This key can make others with any right in the account, so give it to nobody else.', code: () => 'b2 key create pintu-agent listKeys,writeKeys,deleteKeys,listBuckets' } },
+  { key: 'spaces', kind: 's3', name: 'DigitalOcean Spaces', group: 'Files', text: KEYS, words: 's3 bucket storage object files', sample: 'assets', levels: ['read', 'write'],
+    needs: [BUCKET, ['region', 'Region', 'For example: fra1']], secret: 'the token',
+    ready: 'In the DigitalOcean control panel, open API, Tokens, and generate a token with custom scopes. Choose only spaces_key, with read, create, create_credentials and delete. Keys of DigitalOcean have no end of their own, so the agent has to be running to remove them in time.' },
   { key: 'tcp', name: 'Any other port', group: 'Everything else', text: 'Opens the way to a program, like Grafana or an admin page.', words: 'tcp port web grafana http tunnel', sample: 'grafana' },
 ];
 const provider = (key) => PROVIDERS.find((p) => p.key === key);
@@ -206,6 +248,8 @@ function addCommand(p, v) {
   if (p.key === 'ssh' && v.record) parts.push('--record');
   if (p.key === 'logs') parts.push(`--files ${quoted(files(v.files) || '/var/log/nginx/*.log')}`);
   if (p.key === 'tcp') parts.push(`--address ${sh(v.host || '127.0.0.1:3000')}`);
+  const more = { ...Object.fromEntries((p.needs || []).map(([name, , sample, , optional]) => [name, v[name] || (optional ? '' : sample.split(': ')[1])])), ...p.flags?.(v) };
+  for (const [name, x] of Object.entries(more)) if (x) parts.push(`--${name} ${sh(x)}`);
   if (v.note) parts.push(`--note ${sh(v.note)}`);
   return parts.reduce((a, b) => (a.split('\n').at(-1).length + b.length > 62 ? `${a} \\\n  ${b}` : `${a} ${b}`));
 }
@@ -216,7 +260,7 @@ export async function viewGuardKind({ root, params }) {
   if (!p) { root.innerHTML = String(page(empty('search', 'Not found', "pintu can't guard this yet.", html`<a class="btn" href="/agents/guard">See what it can guard</a>`))); return null; }
   const first = await both(), had = new Set(first.here.map((r) => r.id)), q = new URLSearchParams(location.search);
   const start = first.agents.find((a) => a.id === +q.get('agent')) || first.agents.find((a) => a.online) || first.agents[0];
-  const v = { agent: start?.id, docker: q.has('docker'), name: '', host: '', db: '', users: '', files: '', note: '', record: true, levels: (p.levels || []).filter((l) => l !== 'schema') };
+  const v = { agent: start?.id, docker: q.has('docker'), name: '', host: '', db: '', users: '', files: '', note: '', bucket: '', region: '', account: '', folder: '', record: true, levels: (p.levels || []).filter((l) => l !== 'schema') };
   on(root, 'input', '.guide [type=text]', (_, i) => { v[i.name] = i.value.trim(); repaint(root); });
   on(root, 'change', '.guide [name=levels]', () => { v.levels = $$('.guide [name=levels]:checked', root).map((i) => i.value); repaint(root); });
   on(root, 'change', '.guide [name=agent]', (_, s) => { v.agent = +s.value; repaint(root); });
@@ -231,10 +275,12 @@ export async function viewGuardKind({ root, params }) {
     if (p.key === 'ssh') return html`${input('users', 'Linux users that people may sign in as', 'For example: deploy, ubuntu', 'They have to exist there. Think twice about root.')}${input('host', opt('Address of the server'), 'The machine of the agent', 'Only when it is another machine, like 10.0.0.5.')}`;
     if (p.key === 'logs') return input('files', 'Which files', 'For example: /var/log/nginx/*.log', 'Separate several with commas. The star works in the last part.');
     if (p.key === 'tcp') return input('host', 'Address and port', 'For example: 127.0.0.1:3000', 'As the agent reaches it.');
+    if (p.needs) return p.needs.map(([name, label, sample, hint, optional]) => input(name, optional ? opt(label) : label, sample, hint));
     const address = v.docker ? [`For example: db:${p.port}`, 'In Docker this is the name of the container.'] : [`127.0.0.1:${p.port}`, 'As the agent reaches it.'];
     return html`${input('host', opt('Address'), ...address)}${p.db ? input('db', 'Database', `For example: ${p.db}`) : ''}`;
   };
-  const levelTick = (l) => html`<label><input type="checkbox" name="levels" value="${l}" ${raw(v.levels.includes(l) ? 'checked' : '')}><span><b>${LEVELS[l][0]}</b><small>${l === 'schema' && p.key === 'mongodb' ? 'Also make and change collections' : LEVELS[l][1]}</small></span></label>`;
+  const words = (l) => (p.needs ? FILES[l] : l === 'schema' && p.key === 'mongodb' ? [LEVELS[l][0], 'Also make and change collections'] : LEVELS[l]);
+  const levelTick = (l) => html`<label><input type="checkbox" name="levels" value="${l}" ${raw(v.levels.includes(l) ? 'checked' : '')}><span><b>${words(l)[0]}</b><small>${words(l)[1]}</small></span></label>`;
   const describe = (agents) => html`<div class="stack" data-kept><div class="form-r">${input('name', 'Name', `For example: ${p.sample}`, 'People see this and type it, so keep it short.', 48)}${which(agents)}${special()}
       ${input('note', opt('Note for people'), 'For example: orders and payments of the shop', '', 200)}</div>
     ${p.levels ? html`<div class="field"><span class="lbl">What may people ask for?</span><div class="ticks">${p.levels.map(levelTick)}</div></div>` : ''}
@@ -252,9 +298,11 @@ export async function viewGuardKind({ root, params }) {
   const stop = await live(root, both, ({ agents, here }) => {
     const fresh = here.find((r) => !had.has(r.id)), name = agents.find((a) => a.id === v.agent)?.name, machine = name || 'the machine of the agent';
     const steps = [['Describe it', 'What you fill in here goes into the commands below. Nothing is saved, and no password is asked.', describe(agents), 'now']];
-    if (p.account) steps.push([`Make an account for pintu in ${p.name}`, `${p.account.where} Choose a long password of letters and digits, and keep it for the next step.`, codeBlock(p.account.code(v), p.account.lang, { title: `In ${p.name}` })]);
-    if (p.ready) steps.push(['Have its password at hand', p.ready, '']);
-    steps.push(['Tell the agent', p.url ? 'It asks for the address, which you paste with the real password in it. The password stays on that machine: pintu never sees it.' : 'It tries whether it works before it adds it.', tell(machine)]);
+    if (p.account) steps.push(p.needs ? [`Make a key for the agent at ${p.name}`, p.account.where, codeBlock(p.account.code(v), p.account.lang, { title: 'On the command line' })]
+      : [`Make an account for pintu in ${p.name}`, `${p.account.where} Choose a long password of letters and digits, and keep it for the next step.`, codeBlock(p.account.code(v), p.account.lang, { title: `In ${p.name}` })]);
+    if (p.ready) steps.push([p.needs ? `Make a token for the agent at ${p.name}` : 'Have its password at hand', p.ready, '']);
+    const how = p.needs ? `It asks for ${p.secret}. What you paste stays on that machine: pintu never sees it. Then it makes a key, uses it once and removes it, to see that everything works.` : p.url ? 'It asks for the address, which you paste with the real password in it. The password stays on that machine: pintu never sees it.' : 'It tries whether it works before it adds it.';
+    steps.push(['Tell the agent', how, tell(machine)]);
     if (p.key === 'ssh') steps.push(['Let the server accept pintu', 'sshd then trusts the short certificates of this agent. Your own keys keep working.', trust(machine)]);
     steps.push([fresh ? `${fresh.name} is here` : 'It shows up here', '', arrival(fresh, name), fresh ? 'done' : '']);
     return page(html`<header class="ph big">${picture(p)}<div><h1>Guard ${TITLE[p.key] || p.name}</h1><p>${p.text}</p></div></header><ol class="guide">${steps.map((s, i) => step(i + 1, ...s))}</ol>`, [p.name]);

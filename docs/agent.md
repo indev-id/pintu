@@ -1,4 +1,4 @@
-# Guard servers, databases and logs
+# Guard servers, databases, files and logs
 
 An agent makes the temporary accounts and removes them. Put one on each server you want to open with ssh, or one on a
 machine that reaches several databases. It only calls out to pintu, so it needs no open port.
@@ -106,6 +106,104 @@ If a recording can't be written, for example because the disk is full, nothing i
 For a server without an agent, take one that reaches it: `--address 10.0.0.5:22`, and set up the line that
 `pintu agent trust-ssh --print` shows as `TrustedUserCAKeys` over there.
 
+## Files in S3, R2, B2 and Spaces
+
+Each use gets a key of its own for one bucket, made with the API of the provider and deleted afterwards. People paste it into
+Cyberduck, rclone or the aws command and reach the provider directly, so there is no tunnel. `read` lists and downloads.
+`write` also uploads, replaces and deletes.
+
+This is new, and was only tested against programs that stand in for the providers. Try it with a bucket that doesn't matter first,
+and please [tell us](https://github.com/indev-id/pintu/issues) what you find.
+
+One agent is enough for all buckets, and it can run on the same machine as pintu. What makes the keys stays with the agent.
+
+| | `--kind` | What makes the keys | Only a folder | Ends by itself |
+| --- | --- | --- | --- | --- |
+| Amazon S3 | `s3` | A user that may only manage users under `/pintu/` | Yes | Yes |
+| Cloudflare R2 | `r2` | A token that may make tokens | No | Yes |
+| Backblaze B2 | `b2` | A key that may make keys | Yes | Yes |
+| DigitalOcean Spaces | `spaces` | A token that may make Spaces keys | No | No |
+
+"Ends by itself" means that the provider turns the key away after its time, even when the agent is gone. A Spaces key only
+goes away when the agent removes it.
+
+### Amazon S3
+
+Run this as an admin, for example in CloudShell. `acme-invoices` is the bucket and `123456789012` your AWS account:
+
+```bash
+aws iam create-policy --policy-name pintu-acme-invoices --policy-document '{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:GetObject", "s3:PutObject",
+      "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+    "Resource": ["arn:aws:s3:::acme-invoices", "arn:aws:s3:::acme-invoices/*"]
+  }]
+}'
+aws iam create-user --user-name agent-acme-invoices
+aws iam put-user-policy --user-name agent-acme-invoices --policy-name pintu --policy-document '{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Effect": "Allow", "Action": ["iam:CreateUser", "iam:PutUserPolicy"], "Resource": "arn:aws:iam::123456789012:user/pintu/*",
+      "Condition": { "StringEquals": { "iam:PermissionsBoundary": "arn:aws:iam::123456789012:policy/pintu-acme-invoices" } } },
+    { "Effect": "Allow", "Action": ["iam:CreateAccessKey", "iam:DeleteAccessKey", "iam:DeleteUserPolicy", "iam:DeleteUser"], "Resource": "arn:aws:iam::123456789012:user/pintu/*" },
+    { "Effect": "Allow", "Action": "iam:ListAccessKeys", "Resource": "arn:aws:iam::123456789012:user/pintu*" }
+  ]
+}'
+aws iam create-access-key --user-name agent-acme-invoices
+```
+
+```bash
+sudo pintu agent add --kind s3 --name invoices --levels read,write --bucket acme-invoices --region eu-central-1 \
+  --boundary arn:aws:iam::123456789012:policy/pintu-acme-invoices
+```
+
+- The first policy is a boundary. Whatever the agent does, no key of it opens more than this. Without it, someone who finds
+  the key of the agent can give themselves every right in your AWS account.
+- For more buckets, add them to the boundary and use the same user again.
+- AWS spreads news slowly. The agent hands out a key once it works, which can take some seconds, and a deleted key can also
+  work for some seconds longer.
+- If you changed `prefix` in `agent.toml`, use your own word instead of `pintu` in the line with `ListAccessKeys`, next to the
+  one that is there.
+- A bucket that is encrypted with a KMS key of your own also needs `kms:Decrypt` and `kms:GenerateDataKey`. pintu doesn't give those.
+
+### Cloudflare R2
+
+In the dashboard, open **Manage account → Account API tokens** and create a custom token with the permission
+**Account API Tokens, Edit**. Such a token can make others with any right in the account, so under **Client IP address
+filtering** allow only the address of the agent.
+
+```bash
+sudo pintu agent add --kind r2 --name media --levels read,write --bucket acme-media --account 0123456789abcdef0123456789abcdef
+```
+
+If the bucket was made for a jurisdiction, add `--jurisdiction eu`, `us` or `fedramp`.
+
+### Backblaze B2
+
+```bash
+b2 key create pintu-agent listKeys,writeKeys,deleteKeys,listBuckets      # signed in with your master key
+sudo pintu agent add --kind b2 --name backups --levels read,write --bucket acme-backups
+```
+
+This key can make others with any right in the account too, and Backblaze can't limit it. With `write`, a deleted file is only
+hidden or removed by version, as your bucket is set up.
+
+### DigitalOcean Spaces
+
+Under **API → Tokens**, generate a token with custom scopes: only `spaces_key`, with `read`, `create`, `create_credentials` and
+`delete`.
+
+```bash
+sudo pintu agent add --kind spaces --name assets --levels read,write --bucket acme-assets --region fra1
+```
+
+### Others
+
+Hetzner, MinIO and others can't make such keys through an API that pintu knows, so it can't guard them yet. Something that copies the
+IAM API of AWS may work as `s3` with `api` and `endpoint`. Nobody has tried that so far.
+
 ## Log files
 
 ```bash
@@ -136,15 +234,22 @@ For each `[[resource]]` in `agent.toml`:
 | `direct` | An address like `db.internal:5432` where people may connect without the tunnel. Their account then works from everywhere that reaches the database |
 | `owner` | PostgreSQL, for `schema`: the role that owns the tables |
 | `keys` | Redis: which keys |
+| `bucket`, `folder`, `region`, `account`, `jurisdiction`, `boundary` | Files: the same as the options of `pintu agent add` |
+| `key`, `secret` | Files: what makes the keys. `${NAME}` is replaced here too |
+| `api`, `endpoint` | Files: where keys are made and where the files are, when it is not the usual place |
 | `record` | ssh: write down what people do, to look at afterwards |
 | `host_keys` | ssh to another machine: its public keys. With `record` it has to be the `ssh-ed25519` one |
+
+Above all resources, `prefix = "shop"` changes the first word of every account name, which is `pintu` by itself. If two pintu servers
+guard the same database server, or use the same account at a provider of files, give each a word of its own. Otherwise they could
+remove each other's accounts.
 
 If you change where a resource leads, or take it out, whoever is using it is cut off and their account is removed first.
 
 ## When the agent is not there
 
-If the agent loses its connection, it still removes every account on time. If the agent itself stops, PostgreSQL
-and sshd turn away new sign-ins after the end by themselves. The agent removes the rest as soon as it is back. The page
+If the agent loses its connection, it still removes every account on time. If the agent itself stops, PostgreSQL, sshd, Amazon S3,
+Cloudflare R2 and Backblaze B2 turn people away after the end by themselves. The agent removes the rest as soon as it is back. The page
 Access shows what is still waiting.
 
 ## In Docker

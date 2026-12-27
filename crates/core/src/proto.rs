@@ -21,12 +21,16 @@ pub enum Kind {
     Mongodb,
     Redis,
     Logs,
+    /// Files in S3, or with another provider that speaks like it. People reach it by themselves, with a key of their own.
+    S3,
     /// Anything else that listens on a port. pintu opens the way, but makes no account.
     Tcp,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 7] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::Tcp];
+    pub const ALL: [Kind; 8] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Tcp];
+    /// Others that work like the first one of their kind, and have a name and a logo of their own.
+    pub const BRANDS: [&str; 5] = ["mariadb", "valkey", "r2", "b2", "spaces"];
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Ssh => "ssh",
@@ -35,6 +39,7 @@ impl Kind {
             Kind::Mongodb => "mongodb",
             Kind::Redis => "redis",
             Kind::Logs => "logs",
+            Kind::S3 => "s3",
             Kind::Tcp => "tcp",
         }
     }
@@ -46,6 +51,7 @@ impl Kind {
             "mongodb" | "mongo" => Some(Kind::Mongodb),
             "redis" | "valkey" => Some(Kind::Redis),
             "logs" | "log" | "files" => Some(Kind::Logs),
+            "s3" | "r2" | "b2" | "spaces" => Some(Kind::S3),
             "tcp" | "port" => Some(Kind::Tcp),
             _ => None,
         }
@@ -58,7 +64,7 @@ impl Kind {
     pub fn levels(self) -> &'static [&'static str] {
         match self {
             Kind::Postgres | Kind::Mysql | Kind::Mongodb => &["read", "write", "schema"],
-            Kind::Redis => &["read", "write"],
+            Kind::Redis | Kind::S3 => &["read", "write"],
             Kind::Logs => &["read"],
             Kind::Tcp => &["connect"],
             Kind::Ssh => &[],
@@ -71,7 +77,7 @@ impl Kind {
             Kind::Mysql => 3306,
             Kind::Mongodb => 27017,
             Kind::Redis => 6379,
-            Kind::Logs | Kind::Tcp => 0,
+            Kind::Logs | Kind::S3 | Kind::Tcp => 0,
         }
     }
 }
@@ -92,7 +98,7 @@ pub struct Resource {
     /// The longest that one access may last here, whatever the server says.
     #[serde(default)]
     pub max_minutes: i64,
-    /// "mariadb" or "valkey", when it is not the more common one of its kind.
+    /// One of `Kind::BRANDS`, when it is not the more common one of its kind.
     #[serde(default)]
     pub brand: String,
     /// What people do there is recorded.
@@ -134,8 +140,19 @@ pub struct Credentials {
     pub username: String,
     #[serde(default)]
     pub password: String,
+    /// For storage this is the bucket.
     #[serde(default)]
     pub database: String,
+    /// Storage: the name of the key, which goes with the password. `username` is what the provider calls it in its logs.
+    #[serde(default)]
+    pub access_key: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub region: String,
+    /// Storage: nothing outside of this folder is open.
+    #[serde(default)]
+    pub folder: String,
     #[serde(default)]
     pub certificate: String,
     /// The public keys of the server, so ssh knows it reached the right one.
@@ -224,6 +241,12 @@ pub fn valid_recording_key(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_and_brand_has_a_name() {
+        assert!(Kind::ALL.iter().all(|k| Kind::parse(k.as_str()) == Some(*k)));
+        assert!(Kind::BRANDS.iter().all(|b| Kind::parse(b).is_some_and(|k| k.as_str() != *b)));
+    }
 
     #[test]
     fn signatures_only_fit_their_own_challenge() {

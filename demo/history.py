@@ -11,11 +11,15 @@ REASONS = {
     "sessions": ["Someone can't sign out. Ticket SHOP-{n}", "Count who is signed in"],
     "cache": ["Clear the page of product {n}", ""],
     "web-1": ["Restart the shop after the update", "The disk is almost full", "Renew the certificate", "Look at the load since this morning"],
+    "invoices": ["Send the invoice of order {n} again", "All invoices of last month for the tax office"],
+    "media": ["New pictures for the sale", "The press needs the logo"],
+    "backups": ["Check that last night is there"],
+    "assets": ["Upload the new styles", ""],
     "shop-logs": ["Checkout is slow", "Errors after the update", "Find the payment of order {n}", ""],
     "reports-db": ["Orders of last month", "Numbers for the board"],
     "mailbox": ["Look for the mail of a customer"],
 }
-LIKELY = {"orders-db": 9, "shop-logs": 7, "web-1": 5, "catalog": 5, "billing-db": 4, "shop-db": 3, "cache": 3, "reports-db": 2, "sessions": 2, "mailbox": 1}
+LIKELY = {"orders-db": 9, "shop-logs": 7, "web-1": 5, "catalog": 5, "billing-db": 4, "shop-db": 3, "cache": 3, "invoices": 3, "media": 2, "assets": 2, "backups": 1, "reports-db": 2, "sessions": 2, "mailbox": 1}
 ASKERS = {"budi": 6, "eko": 4, "cici": 3, "gita": 3, "joko": 2, "hadi": 1}
 
 

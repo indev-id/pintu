@@ -516,9 +516,59 @@ fn trouble(why: String) {
     eprintln!("pintu: {}", plain(&why));
 }
 
+/// A key for a bucket. There is no tunnel, because people reach the provider by themselves.
+async fn storage(c: Client, (g, level, name, kind): (i64, String, String, String), as_json: bool, run: Vec<String>) -> Result<i32> {
+    let a = confirmed(&c, |c| async move { c.start(g, "").await }).await?;
+    let id = a["id"].as_i64().context("the server gave a strange answer")?;
+    let cr = &a["credentials"];
+    let (key, secret, endpoint, region, bucket, folder) = (text(cr, "access_key"), text(cr, "password"), text(cr, "endpoint"), text(cr, "region"), text(cr, "database"), text(cr, "folder"));
+    let url = format!("s3://{bucket}/{folder}");
+    let end = a["expires_at"].as_i64().unwrap_or(0);
+    let stopped = crate::stopped(run.is_empty());
+    let work = async {
+        if !run.is_empty() {
+            let fill = |s: &String| s.replace("{url}", &url).replace("{bucket}", bucket).replace("{folder}", folder).replace("{endpoint}", endpoint).replace("{region}", region);
+            let mut cmd = tokio::process::Command::new(&run[0]);
+            cmd.args(run[1..].iter().map(fill)).env("PINTU_URL", &url).env("PINTU_BUCKET", bucket).env("PINTU_FOLDER", folder);
+            // What the programs of AWS and many others read by themselves.
+            cmd.env("AWS_ACCESS_KEY_ID", key).env("AWS_SECRET_ACCESS_KEY", secret).env("AWS_REGION", region).env("AWS_DEFAULT_REGION", region).env("AWS_ENDPOINT_URL_S3", endpoint);
+            // These would win over the key.
+            for other in ["AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL"] {
+                cmd.env_remove(other);
+            }
+            return Ok(code(cmd.status().await.with_context(|| format!("can't start {}", run[0]))?));
+        }
+        if as_json {
+            tell!("{}", json!({ "access": id, "resource": name, "kind": kind, "level": level, "access_key": key, "secret_key": secret, "endpoint": endpoint, "region": region, "bucket": bucket, "folder": folder, "url": url, "expires_at": end }));
+        } else {
+            tell!("This key opens {name}, {level}, {}.\n", until(&a["expires_at"]));
+            for (k, v) in [("Access key", key), ("Secret key", secret), ("Endpoint", endpoint), ("Region", region), ("Bucket", bucket), ("Folder", folder)] {
+                if !v.is_empty() {
+                    tell!("  {k:<12}{v}");
+                }
+            }
+            tell!("\nLeave this open while you work. Ctrl-C ends the access and deletes the key.\nTo run one command with it: pintu connect {name} -- aws s3 ls {url}");
+        }
+        tokio::time::sleep(Duration::from_millis((end - now_ms()).max(0) as u64)).await;
+        eprintln!("Your time is over.");
+        Ok(0)
+    };
+    let r = tokio::select! {
+        r = work => r,
+        r = gone(&c, id) => { eprintln!("pintu: {r}"); Ok(1) }
+        _ = stopped => Ok(0),
+    };
+    finish(&c, id).await;
+    r
+}
+
 async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_json: bool, run: Vec<String>) -> Result<i32> {
     let c = Client::saved()?;
     let (g, level, name, kind) = grant(&c, &resource, level.as_deref(), None).await?;
+    if kind == "s3" {
+        ensure!(port.is_none(), "a bucket needs no port. Leave --port out");
+        return storage(c, (g, level, name, kind), as_json, run).await;
+    }
     let usual = pintu_core::proto::Kind::parse(&kind).map(|k| k.port()).unwrap_or(0);
     // First the port, so a one-time code isn't spent on something that can't work.
     let l = listen(port, usual).await?;

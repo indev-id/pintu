@@ -1,6 +1,6 @@
 // pintu: opening what someone has access to, and getting a computer ready for that.
 import { html, $, on, post, confirmDialog, submit, busy, dt, ic, block, codeInput } from './lib.js';
-import { codeBlock, info } from './ui.js';
+import { codeBlock, info, sh } from './ui.js';
 import { changed } from './live.js';
 import { S, command, page, head, empty, note, brand, copyLine } from './common.js';
 
@@ -14,11 +14,13 @@ const DATABASE = 'This opens the database on your own computer and shows an addr
 
 /** How to use an access that someone has. */
 export function connectHelp(g) {
-  const r = g.resource, direct = g.direct && !['ssh', 'logs'].includes(r.kind);
+  const r = g.resource, files = r.kind === 's3', direct = files || (g.direct && !['ssh', 'logs'].includes(r.kind));
+  const here = files ? html`Make a key here, and paste it into the program you already use, like Cyberduck or rclone. It opens the files directly at the provider, and is deleted when its time is over.`
+    : html`Make an account here, and paste it into the program you already use, like DBeaver or Compass. It works at <b>${g.direct}</b>, and is deleted when its time is over.`;
   const m = info({
     title: `Connect to ${r.name}`, close: 'Close', primary: false,
-    body: html`${direct ? html`<p class="muted">Make an account here, and paste it into the program you already use, like DBeaver or Compass. It works at <b>${g.direct}</b>, and is deleted when its time is over.</p>
-      <div><button type="button" class="btn primary" data-make>${ic('plug')}Make an account now</button></div>` : html`<p class="muted">${WHAT[r.kind] || DATABASE}</p>`}
+    body: html`${direct ? html`<p class="muted">${here}</p>
+      <div><button type="button" class="btn primary" data-make>${ic(files ? 'key' : 'plug')}${files ? 'Make a key now' : 'Make an account now'}</button></div>` : html`<p class="muted">${WHAT[r.kind] || DATABASE}</p>`}
       ${codeBlock(command(r, g.level), 'bash', { title: direct ? 'Or on the command line' : 'On your computer' })}
       ${r.kind === 'ssh' ? html`<p class="hint">For scp, sftp or another program, add --tunnel to get the settings instead.</p>` : ''}${r.recorded ? note('terminal', html`<b>What you do there is recorded.</b> Admins and auditors can look at it afterwards.`) : ''}
       <details class="adv"><summary>${ic('chevron')}First time on this computer?</summary><div class="body">${codeBlock(`${install()}\npintu login ${S.me.base_url}`, 'bash', { title: 'Mac or Linux' })}<p class="hint">On Windows, download pintu.exe from the releases on GitHub, then run the second line.</p></div></details>`,
@@ -26,14 +28,19 @@ export function connectHelp(g) {
   const b = $('[data-make]', m.el);
   if (b) b.onclick = () => busy(b, async () => { const a = await post('/access', { grant_id: g.id }); m.close(); credentials(a); changed(); });
 }
-/** An account that was made just now, for a database that people reach without a tunnel. */
+/** What was made just now, for something that people reach without a tunnel. */
 function credentials(a) {
-  const c = a.credentials, [host, port] = a.direct.split(/:(?=\d+$)/);
-  const rows = [['Host', host], ['Port', port], ['User', c.username], ['Password', c.password], ['Database', c.database]].filter(([, v]) => v);
+  const c = a.credentials, files = a.resource.kind === 's3', [host, port] = a.direct.split(/:(?=\d+$)/);
+  const rows = (files ? [['Access key', c.access_key], ['Secret key', c.password], ['Endpoint', c.endpoint], ['Region', c.region], ['Bucket', c.database], ['Folder', c.folder]]
+    : [['Host', host], ['Port', port], ['User', c.username], ['Password', c.password], ['Database', c.database]]).filter(([, v]) => v);
+  // For the programs that read it from there.
+  // An old session token would spoil the key, and older versions of aws only know the region by its other name.
+  const env = () => `unset AWS_SESSION_TOKEN\nexport AWS_ACCESS_KEY_ID=${sh(c.access_key)}\nexport AWS_SECRET_ACCESS_KEY=${sh(c.password)}\nexport AWS_REGION=${sh(c.region)} AWS_DEFAULT_REGION=${sh(c.region)}\nexport AWS_ENDPOINT_URL_S3=${sh(c.endpoint)}\naws s3 ls ${sh(`s3://${c.database}/${c.folder}`)}`;
   info({
-    title: `Your account on ${a.resource.name}`, stay: true,
+    title: files ? `Your key for ${a.resource.name}` : `Your account on ${a.resource.name}`, stay: true,
     body: html`<p class="muted">Shown only once. It ends ${dt(a.expires_at)}, or as soon as you end it on the start page.</p>
-      <div class="stack tight">${rows.map(([k, v]) => html`<div class="kv"><span>${k}</span>${copyLine(v, { what: k })}</div>`)}</div>`,
+      <div class="stack tight">${rows.map(([k, v]) => html`<div class="kv"><span>${k}</span>${copyLine(v, { what: k })}</div>`)}</div>
+      ${files ? html`<details class="adv"><summary>${ic('chevron')}For the AWS command line</summary><div class="body">${codeBlock(env(), 'bash', { title: 'Paste it into a terminal' })}</div></details>` : ''}`,
   });
 }
 export async function giveBack(id) {

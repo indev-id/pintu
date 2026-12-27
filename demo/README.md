@@ -46,6 +46,10 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 | `catalog` | MongoDB | Cici or Anna |
 | `sessions` | Redis | Cici and an admin, both |
 | `cache` | Valkey | Nobody has to |
+| `invoices` | Amazon S3, only the folder `2026/` | `read`: Cici or Anna. `write`: a database owner, then an admin |
+| `media` | Cloudflare R2 | Cici or Anna |
+| `backups` | Backblaze B2 | Cici and an admin, both. Only for Backend and Finance |
+| `assets` | DigitalOcean Spaces | Nobody has to |
 | `web-1` | Linux server, recorded | `deploy`: an admin. `ops`: Cici and an admin |
 | `shop-logs` | Log files | Nobody has to |
 | `mailbox` | Any port | An admin |
@@ -71,6 +75,10 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
    Look at the user name it shows. Order 4711 is the one with the wrong amount. `--insecure` is only for this demo.
 5. Press Ctrl-C, and see under **Access** as Anna that the account is gone.
 6. As Budi, run `target/debug/pintu ssh deploy@web-1`, look around and type `exit`. Then read what you did as Anna, under **Recordings**.
+
+7. As Budi, choose **Connect** on `invoices`, then **Make a key now**. If you have the aws command, open **For the AWS command line** and
+   paste it into a terminal. The four buckets are made up: [cloud.py](cloud.py) stands in for Amazon and the others at
+   http://localhost:3928, and forgets everything when it stops.
 
 The past weeks are made up, so there is something to see in **Metrics** and **History**. The audit log and the recordings are real, so they only start today.
 

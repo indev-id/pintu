@@ -7,6 +7,7 @@ cargo run -- server --data ./data --dev-assets web    # the web page is read fro
 cargo test --workspace
 cargo build && python3 tests/people.py                # messages, codes, rules, sign-ins. No Docker
 cargo build && python3 tests/record.py                # recordings, with a real sshd. No Docker
+cargo build && python3 tests/storage.py               # keys for files, against demo/cloud.py. No Docker
 cargo build && python3 tests/e2e.py                   # real databases and a real sshd
 cargo build && python3 tests/tls.py                   # encrypted connections to databases
 python3 tests/install.py PINTU_FOR_LINUX               # the installer, on a Debian with systemd. Needs a static build

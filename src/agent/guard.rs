@@ -1,7 +1,7 @@
 //! Makes accounts and takes them away again, for every kind of resource.
 
 use super::config::Guarded;
-use super::{mongo, mysql, postgres, redis, ssh};
+use super::{mongo, mysql, postgres, redis, s3, ssh};
 use anyhow::{Context, Result};
 use pintu_core::proto::{Credentials, Kind, Start};
 use std::time::Duration;
@@ -21,8 +21,8 @@ pub fn is_ours(account: &str, access: i64) -> bool {
     parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric())) && parts[3] == access.to_string()
 }
 
-async fn within<T>(what: &str, f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(Duration::from_secs(15), f).await.with_context(|| format!("{what} took too long"))?
+async fn within<T>(seconds: u64, what: &str, f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(seconds), f).await.with_context(|| format!("{what} took too long"))?
 }
 
 /// PostgreSQL refuses changes to the same tables from two sides at once ("tuple concurrently updated"), so accounts there
@@ -46,6 +46,7 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, state: &std::path::Pa
             Kind::Mysql => mysql::create(r, s, account, &password).await?,
             Kind::Mongodb => mongo::create(r, s, account, &password).await?,
             Kind::Redis => redis::create(r, s, account, &password).await?,
+            Kind::S3 => s3::create(r, s, account, &mut c).await?,
             Kind::Ssh => {
                 if r.record {
                     // The agent stands in between and signs in by itself. Nobody gets something that sshd would accept too.
@@ -64,7 +65,7 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, state: &std::path::Pa
         }
         Ok(())
     };
-    within("making the account", made).await?;
+    within(18, "making the account", made).await?;
     Ok(c)
 }
 
@@ -74,12 +75,13 @@ pub async fn remove(r: &Guarded, account: &str, access: i64) -> Result<()> {
     }
     anyhow::ensure!(is_ours(account, access), "{account} is not an account of pintu");
     let _turn = turn(r).await?;
-    within("removing the account", async {
+    within(15, "removing the account", async {
         match r.kind()? {
             Kind::Postgres => postgres::remove(r, account).await,
             Kind::Mysql => mysql::remove(r, account).await,
             Kind::Mongodb => mongo::remove(r, account).await,
             Kind::Redis => redis::remove(r, account).await,
+            Kind::S3 => s3::remove(r, account).await,
             // These have no account. Closing the connections is all there is to do.
             Kind::Ssh | Kind::Logs | Kind::Tcp => Ok(()),
         }
@@ -90,12 +92,13 @@ pub async fn remove(r: &Guarded, account: &str, access: i64) -> Result<()> {
 /// Can the agent do its work here? Says what it found.
 pub async fn check(r: &Guarded) -> Result<String> {
     r.check()?;
-    within("the check", async {
+    within(40, "the check", async {
         match r.kind()? {
             Kind::Postgres => postgres::check(r).await,
             Kind::Mysql => mysql::check(r).await,
             Kind::Mongodb => mongo::check(r).await,
             Kind::Redis => redis::check(r).await,
+            Kind::S3 => s3::check(r).await,
             Kind::Logs => {
                 let n = super::logs::files(r).await.len();
                 anyhow::ensure!(n > 0, "no file fits {}, or this user may not read them", r.files.join(", "));
@@ -111,6 +114,7 @@ pub async fn check(r: &Guarded) -> Result<String> {
 }
 
 pub async fn dial(r: &Guarded) -> Result<tokio::net::TcpStream> {
+    anyhow::ensure!(r.kind()? != Kind::S3, "people reach {} by themselves, with the key they got", r.name);
     let to = r.address()?;
     let s = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(&to)).await.with_context(|| format!("{} does not answer", r.name))?;
     let s = s.with_context(|| format!("can't connect to {}", r.name))?;

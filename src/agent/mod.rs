@@ -10,6 +10,7 @@ mod mysql;
 mod postgres;
 mod redis;
 mod relay;
+mod s3;
 mod sftp;
 mod ssh;
 mod tape;
@@ -42,6 +43,41 @@ pub struct Place {
     state: Option<PathBuf>,
 }
 
+/// Where files are, and what may make keys for them.
+#[derive(clap::Args, Clone, Default)]
+pub struct Storage {
+    /// Storage: the bucket.
+    #[arg(long)]
+    bucket: Option<String>,
+    /// s3 and b2: only this folder in it, like 2026/invoices/.
+    #[arg(long)]
+    folder: Option<String>,
+    /// s3 and spaces: like eu-central-1.
+    #[arg(long)]
+    region: Option<String>,
+    /// r2: the number of the Cloudflare account.
+    #[arg(long)]
+    account: Option<String>,
+    /// r2: eu, us or fedramp, when the bucket was made there.
+    #[arg(long)]
+    jurisdiction: Option<String>,
+    /// s3 and b2: the name of the key that may make others.
+    #[arg(long)]
+    key: Option<String>,
+    /// Storage: its secret, or the token. Asks if you leave it out.
+    #[arg(long, env = "PINTU_STORAGE_SECRET", hide_env_values = true)]
+    secret: Option<String>,
+    /// s3: the policy that no key can go beyond, like arn:aws:iam::123456789012:policy/pintu-boundary.
+    #[arg(long)]
+    boundary: Option<String>,
+    /// For others with the same API as AWS: what makes the keys.
+    #[arg(long)]
+    api: Option<String>,
+    /// And what has the files.
+    #[arg(long)]
+    endpoint: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum Cmd {
     /// Connect this machine to a pintu server, with the token from Agents → Add agent.
@@ -56,7 +92,7 @@ pub enum Cmd {
         #[arg(long)]
         insecure: bool,
     },
-    /// Guard a server, database, log or port. Asks for whatever you leave out.
+    /// Guard a server, database, bucket, log or port. Asks for whatever you leave out.
     Add {
         #[arg(long)]
         kind: Option<String>,
@@ -81,6 +117,8 @@ pub enum Cmd {
         /// ssh: keep what people do there. Asks if you leave it out.
         #[arg(long, num_args = 0..=1, default_missing_value = "true")]
         record: Option<bool>,
+        #[command(flatten)]
+        storage: Box<Storage>,
         /// Add it even when the check fails.
         #[arg(long)]
         force: bool,
@@ -115,8 +153,10 @@ pub async fn main(place: Place, cmd: Cmd) -> Result<()> {
     let state = place.state.unwrap_or_else(config::default_state);
     match cmd {
         Cmd::Join { server, token, name, insecure } => join(&config, &state, server, token, name, insecure).await,
-        Cmd::Add { kind, name, url, address, levels, files, note, tls, record, force } => {
-            let given = Guarded { kind: kind.unwrap_or_default(), name: name.unwrap_or_default(), url: url.unwrap_or_default(), address: address.unwrap_or_default(), levels, files, note: note.unwrap_or_default(), tls: tls.unwrap_or_default(), ..Default::default() };
+        Cmd::Add { kind, name, url, address, levels, files, note, tls, record, storage: s, force } => {
+            let given = Guarded { kind: kind.unwrap_or_default(), name: name.unwrap_or_default(), url: url.unwrap_or_default(), address: address.unwrap_or_default(), levels, files, note: note.unwrap_or_default(), tls: tls.unwrap_or_default(),
+                bucket: s.bucket.unwrap_or_default(), folder: s.folder.unwrap_or_default(), region: s.region.unwrap_or_default(), account: s.account.unwrap_or_default(), jurisdiction: s.jurisdiction.unwrap_or_default(),
+                key: s.key.unwrap_or_default(), secret: s.secret.unwrap_or_default(), boundary: s.boundary.unwrap_or_default(), api: s.api.unwrap_or_default(), endpoint: s.endpoint.unwrap_or_default(), ..Default::default() };
             add(&config, &state, given, record, force).await
         }
         Cmd::Check => check(&config).await,
@@ -163,11 +203,11 @@ async fn join(path: &Path, state: &Path, server: String, token: Option<String>, 
 async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, force: bool) -> Result<()> {
     let c = if path.exists() { Config::load(path)? } else { Config::default() };
     if r.kind.is_empty() {
-        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs or tcp", "")?;
+        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs, s3, r2, b2, spaces or tcp", "")?;
     }
     let kind = Kind::parse(&r.kind).with_context(|| format!("pintu doesn't know \"{}\"", r.kind))?;
     r.kind = r.kind.trim().to_ascii_lowercase();
-    if !matches!(r.kind.as_str(), "mariadb" | "valkey") {
+    if !Kind::BRANDS.contains(&r.kind.as_str()) {
         r.kind = kind.as_str().into();
     }
     if r.name.is_empty() {
@@ -188,6 +228,7 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
             eprintln!("How does the agent sign in to make accounts? This stays on this machine.\n  Like {example}");
             r.url = ask::secret("Address")?;
         }
+        Kind::S3 => ask_storage(&mut r)?,
         _ => {}
     }
     if r.levels.is_empty() {
@@ -222,7 +263,8 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
     }
     let mut block = String::from("\n[[resource]]\n");
     let mut put = |k: &str, v: toml::Value| block += &format!("{k} = {v}\n");
-    for (k, v) in [("name", &r.name), ("kind", &r.kind), ("url", &r.url), ("address", &r.address), ("note", &r.note), ("tls", &r.tls)] {
+    for (k, v) in [("name", &r.name), ("kind", &r.kind), ("url", &r.url), ("address", &r.address), ("note", &r.note), ("tls", &r.tls),
+        ("bucket", &r.bucket), ("folder", &r.folder), ("region", &r.region), ("account", &r.account), ("jurisdiction", &r.jurisdiction), ("key", &r.key), ("secret", &r.secret), ("boundary", &r.boundary), ("api", &r.api), ("endpoint", &r.endpoint)] {
         if !v.is_empty() {
             put(k, v.as_str().into());
         }
@@ -242,6 +284,41 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
     println!("A running agent picks it up within seconds.");
     if kind == Kind::Ssh {
         println!("\nThe server must accept the certificates of this agent. On this machine:\n  sudo pintu agent trust-ssh\nOn another one, add this line to a file, and name that file with TrustedUserCAKeys in its sshd_config:\n  {}", ssh::authority_public(state)?);
+    }
+    Ok(())
+}
+
+/// What is missing to make keys for a bucket. The secret isn't shown while it is typed.
+fn ask_storage(r: &mut Guarded) -> Result<()> {
+    let ask = |v: &mut String, what: &str, usual: &str| -> Result<()> {
+        if v.is_empty() {
+            *v = ask::line(what, usual)?;
+        }
+        Ok(())
+    };
+    ask(&mut r.bucket, "Name of the bucket", "")?;
+    let secret = match r.kind.as_str() {
+        "r2" => {
+            ask(&mut r.account, "Number of the Cloudflare account", "")?;
+            "API token with the permission Account API Tokens Write"
+        }
+        "spaces" => {
+            ask(&mut r.region, "Region, like fra1", "")?;
+            "API token that may read, make and delete Spaces keys"
+        }
+        "b2" => {
+            ask(&mut r.key, "keyID of the key that may make others", "")?;
+            "Its applicationKey"
+        }
+        _ => {
+            ask(&mut r.region, "Region, like eu-central-1", "")?;
+            ask(&mut r.key, "Access key ID of the user that may make others", "")?;
+            "Its secret access key"
+        }
+    };
+    if r.secret.is_empty() {
+        eprintln!("The next one stays on this machine.");
+        r.secret = ask::secret(secret)?;
     }
     Ok(())
 }
