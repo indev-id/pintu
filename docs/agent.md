@@ -1,4 +1,4 @@
-# Guard servers, databases, files and logs
+# Guard servers, clusters, databases, files and logs
 
 An agent makes the temporary accounts and removes them. Put one on each server you want to open with ssh, or one on a
 machine that reaches several databases. It only calls out to pintu, so it needs no open port.
@@ -105,6 +105,52 @@ If a recording can't be written, for example because the disk is full, nothing i
 
 For a server without an agent, take one that reaches it: `--address 10.0.0.5:22`, and set up the line that
 `pintu agent trust-ssh --print` shows as `TrustedUserCAKeys` over there.
+
+## Kubernetes
+
+Each use gets a service account of its own, with one of the roles that every cluster has, only in the namespaces that you choose. It is
+removed afterwards, and its token ends by itself too.
+
+| | |
+| --- | --- |
+| `view` | See what runs and read logs, but no secrets |
+| `edit` | Also change and restart things, and read secrets |
+| `admin` | Also decide who else may do what in the namespace |
+
+The easiest way is an agent inside the cluster. **Agents → Add an agent → In Kubernetes** makes the whole thing to paste: a namespace `pintu`,
+the rights, and the agent. It joins by itself. Then open namespaces for it, as an admin of the cluster:
+
+```bash
+kubectl create rolebinding pintu-agent -n shop --clusterrole=pintu-agent --serviceaccount=pintu:pintu-agent
+kubectl -n pintu exec -it deploy/pintu-agent -- pintu agent add --kind kubernetes --name shop-cluster --levels view,edit --namespaces shop
+```
+
+- The agent can give nobody more than these three roles, and only in the namespaces that you opened with the first line. Without that line it
+  can do nothing there, whatever the server asks for. `pintu agent check` says which line is missing.
+- `--namespaces shop,shop-jobs` takes several. `'*'` is the whole cluster, only with `view`, and wants the role `pintu-agent-view` instead. The
+  page shows the line for it.
+- `kube-system` and the namespace of the agent can only be looked at. Whoever changes things in there could take over the cluster, or the accounts of others.
+- Offer the same cluster several times to have separate rules, like `shop-dev` and `shop-prod`.
+- The traffic is encrypted from the person's computer to the cluster itself, so pintu can't read along.
+
+**What stays behind:** what someone starts with `edit` keeps running after their access ends, like a deployment does. With `edit` they can also read
+the secrets of that namespace, and start something in the name of another service account there. With `admin` they can give lasting rights in it. So treat `edit` and
+`admin` like `write` on a production database, and keep them for namespaces where that is fine. The audit log of your cluster has the name of each account, like `pintu-budi-edit-42`.
+
+### An agent outside of the cluster
+
+An agent on another machine works too. **Guard something → Kubernetes** has the lines that make its rights and a token for it:
+
+```bash
+sudo pintu agent add --kind kubernetes --name shop-cluster --levels view,edit --namespaces shop \
+  --url https://10.0.0.5:6443 --ca /etc/pintu/shop-ca.crt        # it asks for the token
+```
+
+That token doesn't end, so keep the machine as safe as the cluster. With `direct`, people get a kubeconfig that works without the tunnel, for
+clusters that they reach anyway.
+
+This was tested on a real k3s. The managed ones of Amazon, Google and Azure have the same roles and should work, but nobody has tried yet.
+Please [tell us](https://github.com/indev-id/pintu/issues) what you find.
 
 ## Files in S3, R2, B2, Spaces and MinIO
 
@@ -279,7 +325,9 @@ For each `[[resource]]` in `agent.toml`:
 | `owner` | PostgreSQL, for `schema`: the role that owns the tables |
 | `keys` | Redis: which keys |
 | `bucket`, `folder`, `region`, `account`, `jurisdiction`, `boundary` | Files: the same as the options of `pintu agent add` |
-| `key`, `secret` | Files: what makes the keys. `${NAME}` is replaced here too |
+| `key`, `secret` | Files: what makes the keys. `${NAME}` is replaced here too. Kubernetes: `secret` is the token of an agent outside of the cluster |
+| `namespaces` | Kubernetes: which ones people get into. `["*"]` is all of them, only with `view` |
+| `home` | Kubernetes: the namespace for the accounts. By itself the one of the agent, or `pintu` |
 | `api`, `endpoint` | Files: where keys are made and where the files are, when it is not the usual place |
 | `record` | ssh: write down what people do, to look at afterwards |
 | `host_keys` | ssh to another machine: its public keys. With `record` it has to be the `ssh-ed25519` one |
@@ -299,3 +347,16 @@ Access shows what is still waiting.
 ## In Docker
 
 [agent-compose.yml](../deploy/agent-compose.yml) runs the agent in the network of your databases.
+
+## Joining without a hand
+
+An agent that doesn't belong to a pintu yet joins by itself when it starts with these, which is how it works in Kubernetes:
+
+| | |
+| --- | --- |
+| `PINTU_JOIN_URL` | The address of pintu, as the agent reaches it |
+| `PINTU_JOIN_TOKEN` | The token from **Add an agent**. It works once, for an hour |
+| `PINTU_NAME` | What the agent is called |
+| `PINTU_INSECURE` | `1` allows an address without https. Only for a trial |
+
+Keep the folder `/data` when the container is replaced. Without it, it is a new agent, and needs a new token.

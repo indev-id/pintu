@@ -35,7 +35,7 @@ services:
     init: true
     command: sh -c "python3 -u /demo/seed.py && exec python3 -u /demo/guide.py"
     ports: ["127.0.0.1:3927:3927"]
-    environment: { PYTHONPATH: /tests, PYTHONDONTWRITEBYTECODE: "1" }
+    environment: { PYTHONPATH: /tests, PINTU_BIN: /usr/local/bin/pintu, PYTHONDONTWRITEBYTECODE: "1" }
     volumes: ["pintu:/data", "shared:/shared", ".:/demo:ro", "../tests:/tests:ro"]
     depends_on:
       pintu: { condition: service_healthy }
@@ -58,6 +58,7 @@ services:
       shop-db: { condition: service_healthy }
       cache: { condition: service_healthy }
       photos: { condition: service_healthy }
+      cluster: { condition: service_healthy }
 
   orders-db:
     image: postgres:17-alpine
@@ -108,7 +109,16 @@ services:
     volumes: ["./silo.sh:/demo/silo.sh:ro", "../assets/brand/social.png:/demo/shop-window.png:ro"]
     healthcheck: { <<: *often, test: ["CMD", "mc", "ls", "pintu/photos/"] }
 
+  # A real Kubernetes, but without a machine for pods. It takes about 400 MB.
+  cluster:
+    image: rancher/k3s:v1.36.8-k3s1
+    entrypoint: sh /demo/start.sh
+    tmpfs: ["/run"]
+    volumes: ["cluster:/var/lib/rancher/k3s", "shared:/shared", "./cluster:/demo:ro"]
+    healthcheck: { <<: *often, test: ["CMD", "test", "-s", "/shared/cluster-token"] }
+
 volumes:
   pintu:
   agent:
+  cluster:
   shared:

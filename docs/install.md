@@ -49,6 +49,13 @@ For https without the internet, Caddy can get a certificate through your DNS pro
 [DNS challenge](https://caddyserver.com/docs/automatic-https#dns-challenge)), or make its own with `tls internal`. For the second one, every computer and agent
 has to trust Caddy's authority in its system. pintu uses the certificates of the system.
 
+### The address that people use
+
+pintu puts its address into the lines that you copy, like the one that installs an agent. By itself that is `PINTU_URL`, or what is under
+**Settings → General**. On a private network, an agent often has to take another way, like an internal name or an IP address. So every page with
+such a line shows the address in it, and you can change it right there, for that line only. The page also says when an address
+won't work from another machine, like `localhost`, or when it has no https.
+
 ## The first admin
 
 Whoever has the setup link becomes the first admin. Only someone on the server can print it:
@@ -76,8 +83,21 @@ Everything else is on the page Settings.
 sudo pintu server backup /root/pintu-backup.db
 ```
 
-This works while pintu runs. **Keep `pintu.key` too, in another place.** Without it, nobody can read the second factors
-and the tokens for Slack and email in the backup, and all agents and people have to be set up again.
+This works while pintu runs. The backup is encrypted, just like the database. **Keep `pintu.key` too, in another place.** Without it, nobody
+can read any of it, not even you, and everything has to be set up again.
+
+## Everything is encrypted
+
+The whole database is encrypted with AES-256 ([SQLCipher](https://www.zetetic.net/sqlcipher/)): people, requests, the audit log, recordings
+and settings. Without the key it is only noise. Passwords, tokens and secrets are hashed or sealed once more inside of it.
+
+- The key is in `pintu.key`, next to the database, and only the user of pintu can read it. This protects a copy of the database, like a
+  backup that got lost. It doesn't protect against someone who has both files. If you have a secret store, give pintu the key from there
+  as `PINTU_KEY`, and it isn't on the disk at all.
+- Up to 0.2.0 the file was a plain one, with only the secrets sealed. pintu encrypts it by itself at the first start. It needs about as much free
+  space as the database is large. Older versions can't open it afterwards, so make a backup before you upgrade.
+- What was once written to a disk can stay in its free space for a while. If that matters to you, encrypt the disk too, and delete old backups
+  that are still plain.
 
 ## Upgrade and remove
 

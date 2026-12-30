@@ -173,7 +173,7 @@ pub async fn remove_user(State(app): State<AppState>, Admin(u): Admin, Path(id):
             let (name, email): (String, String) = c.query_row("SELECT name,email FROM users WHERE id=? AND removed=0", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             not_the_last(c, id)?;
             c.execute("UPDATE users SET removed=1, password_hash='', totp='', recovery='[]' WHERE id=?", [id])?;
-            for t in ["sessions", "team_members", "project_members", "codes", "cli_logins"] {
+            for t in ["sessions", "team_members", "workspace_members", "codes", "cli_logins"] {
                 c.execute(&format!("DELETE FROM {t} WHERE user_id=?"), [id])?;
             }
             c.execute("DELETE FROM invites WHERE email=?", [email])?;
@@ -226,13 +226,13 @@ pub async fn invites(State(app): State<AppState>, _: Admin) -> ApiResult<Json<Va
     app.db
         .read(|c| {
             let mut q = c.prepare(&format!(
-                "SELECT i.id,i.email,i.role,i.expires_at,(SELECT name FROM projects WHERE id=i.project_id),(SELECT name FROM users WHERE id=i.invited_by),EXISTS(SELECT 1 FROM users u WHERE u.email=i.email AND u.removed=0)
+                "SELECT i.id,i.email,i.role,i.expires_at,(SELECT name FROM workspaces WHERE id=i.workspace_id),(SELECT name FROM users WHERE id=i.invited_by),EXISTS(SELECT 1 FROM users u WHERE u.email=i.email AND u.removed=0)
                  FROM invites i WHERE {} ORDER BY i.id DESC",
                 auth::LINK_WORKS
             ))?;
             let v: Vec<Value> = q
                 .query_map([now_ms()], |r| {
-                    Ok(json!({ "id": r.get::<_, i64>(0)?, "email": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?, "expires_at": r.get::<_, i64>(3)?, "project": r.get::<_, Option<String>>(4)?, "by": r.get::<_, Option<String>>(5)?, "reset": r.get::<_, bool>(6)? }))
+                    Ok(json!({ "id": r.get::<_, i64>(0)?, "email": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?, "expires_at": r.get::<_, i64>(3)?, "workspace": r.get::<_, Option<String>>(4)?, "by": r.get::<_, Option<String>>(5)?, "reset": r.get::<_, bool>(6)? }))
                 })?
                 .collect::<Result<_, _>>()?;
             Ok(Json(json!(v)))
@@ -243,29 +243,20 @@ pub async fn invites(State(app): State<AppState>, _: Admin) -> ApiResult<Json<Va
 pub struct Invite {
     emails: Vec<String>,
     role: String,
-    /// The project that they start in.
-    project: Option<i64>,
+    /// The workspace that they start in.
+    workspace: Option<i64>,
 }
 /// Everyone in the list gets a link of their own. Who is already here is left out, and doesn't stop the others.
 pub async fn invite(State(app): State<AppState>, Admin(u): Admin, Json(b): Json<Invite>) -> ApiResult<Json<Value>> {
     let role = Role::parse(&b.role).ok_or_else(|| AppError::bad("Choose a role"))?;
-    let mut emails: Vec<String> = vec![];
-    for e in &b.emails {
-        let e = auth::email(e).map_err(|_| AppError::bad(format!("{} is not an email address", e.trim())))?;
-        if !emails.contains(&e) {
-            emails.push(e);
-        }
-    }
-    if emails.is_empty() || emails.len() > 100 {
-        return Err(AppError::bad("Enter between one and a hundred email addresses"));
-    }
+    let emails = auth::emails(&b.emails)?;
     app.confirm(&u, false).await?;
     let by = u.name.clone();
-    let (made, here, project, news) = app
+    let (made, here, workspace, news) = app
         .db
         .write(move |c| {
-            let project: Option<String> = match b.project {
-                Some(p) => Some(c.query_row("SELECT name FROM projects WHERE id=?", [p], |r| r.get(0)).map_err(|_| AppError::bad("That project doesn't exist anymore"))?),
+            let workspace: Option<String> = match b.workspace {
+                Some(p) => Some(c.query_row("SELECT name FROM workspaces WHERE id=?", [p], |r| r.get(0)).map_err(|_| AppError::bad("That workspace doesn't exist anymore"))?),
                 None => None,
             };
             let (mut made, mut here) = (vec![], vec![]);
@@ -274,8 +265,8 @@ pub async fn invite(State(app): State<AppState>, Admin(u): Admin, Json(b): Json<
                     here.push(email);
                     continue;
                 }
-                let token = auth::invite(c, &Link { email: &email, role: role.as_str(), project: b.project, by: Some(u.id) })?;
-                audit::add(c, &u.who(), "user.invite", b.project.map_or(On::Nothing, On::Project), format!("Invited {email} as {}{}", role.as_str(), project.as_ref().map(|p| format!(", for the project {p}")).unwrap_or_default()))?;
+                let token = auth::invite(c, &Link { email: &email, role: role.as_str(), workspace: b.workspace, by: Some(u.id) })?;
+                audit::add(c, &u.who(), "user.invite", b.workspace.map_or(On::Nothing, On::Workspace), format!("Invited {email} as {}{}", role.as_str(), workspace.as_ref().map(|p| format!(", for the workspace {p}")).unwrap_or_default()))?;
                 made.push((email, token));
             }
             if made.is_empty() {
@@ -286,11 +277,17 @@ pub async fn invite(State(app): State<AppState>, Admin(u): Admin, Json(b): Json<
                 let list: Vec<&str> = made.iter().map(|m: &(String, String)| m.0.as_str()).collect();
                 news = notify::admins(&People::load(c)?, u.id, format!("{} invited a new admin", u.name), format!("{} can join as admin: {}.", if list.len() == 1 { "This person" } else { "These people" }, list.join(", ")), "/team");
             }
-            Ok((made, here, project, news))
+            Ok((made, here, workspace, news))
         })
         .await?;
     notify::send(&app, news);
-    let whereto = project.map(|p| format!(" You start in the project {p}.")).unwrap_or_default();
+    let whereto = workspace.map(|p| format!(" You start in the workspace {p}.")).unwrap_or_default();
+    let out = send_links(&app, &by, &whereto, made).await;
+    app.changed();
+    Ok(Json(json!({ "invited": out, "here": here })))
+}
+/// Each address with the token of its link. Whoever gets the answer can pass on a link that couldn't be sent.
+pub async fn send_links(app: &AppState, by: &str, whereto: &str, made: Vec<(String, String)>) -> Vec<Value> {
     let settings = app.settings();
     let send = |email: String, token: String| {
         let (app, s, link) = (app.clone(), settings.clone(), format!("/join#{token}"));
@@ -314,8 +311,7 @@ pub async fn invite(State(app): State<AppState>, Admin(u): Admin, Json(b): Json<
     } else {
         out.extend(rest.map(|(e, t)| json!({ "email": e, "link": format!("{}/join#{t}", app.base_url()), "sent": false })));
     }
-    app.changed();
-    Ok(Json(json!({ "invited": out, "here": here })))
+    out
 }
 pub async fn remove_invite(State(app): State<AppState>, Admin(u): Admin, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     app.db

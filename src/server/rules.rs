@@ -4,6 +4,7 @@
 use super::auth::Role;
 use super::db::Js;
 use super::error::{ApiResult, AppError};
+use pintu_core::fmt_minutes;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +17,9 @@ pub enum Sort {
     /// Anyone in a team.
     Team,
     Admins,
+    /// Whoever runs a workspace that the thing is in. A rule counts for many things, so it has no number here. When it is
+    /// looked up for one of them, `for_thing` fills that in.
+    Managers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -56,6 +60,25 @@ pub struct Rule {
     pub is_default: bool,
 }
 
+impl Rule {
+    /// With the managers of this one resource where it says "managers".
+    pub fn for_thing(&self, resource: i64) -> Rule {
+        let mut r = self.clone();
+        for n in r.steps.iter_mut().flat_map(|s| s.who.iter_mut()).filter(|n| n.kind == Sort::Managers) {
+            n.id = resource;
+        }
+        r
+    }
+    /// An error for a time that is too long for it.
+    pub fn allows(&self, minutes: Option<i64>) -> ApiResult<()> {
+        match minutes {
+            Some(m) if !(5..=self.max_minutes).contains(&m) => Err(AppError::bad(format!("Choose between 5 minutes and {}", fmt_minutes(self.max_minutes)))),
+            None if !self.permanent => Err(AppError::bad(format!("Access here always ends. The longest is {}", fmt_minutes(self.max_minutes)))),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Person {
     pub name: String,
@@ -68,13 +91,21 @@ pub struct Team {
     pub members: HashSet<i64>,
 }
 
+#[derive(Default)]
+pub struct Workspace {
+    pub members: HashSet<i64>,
+    /// The ones of them who run it: they bring in people, and decide where a rule says so.
+    pub managers: HashSet<i64>,
+    pub things: HashSet<i64>,
+}
+
 /// Everyone who still has an account, and what they belong to.
 #[derive(Default)]
 pub struct People {
     pub all: HashMap<i64, Person>,
     pub admins: HashSet<i64>,
     pub teams: HashMap<i64, Team>,
-    pub projects: HashMap<i64, HashSet<i64>>,
+    pub workspaces: HashMap<i64, Workspace>,
 }
 
 impl People {
@@ -101,12 +132,21 @@ impl People {
                 t.members.insert(u);
             }
         }
-        let mut q = c.prepare_cached("SELECT project_id,user_id FROM project_members")?;
-        for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
-            let (project, u) = r?;
+        let mut q = c.prepare_cached("SELECT workspace_id,user_id,manager FROM workspace_members")?;
+        for r in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
+            let (workspace, u, manager): (i64, i64, bool) = r?;
             if p.all.contains_key(&u) {
-                p.projects.entry(project).or_default().insert(u);
+                let w = p.workspaces.entry(workspace).or_default();
+                w.members.insert(u);
+                if manager {
+                    w.managers.insert(u);
+                }
             }
+        }
+        let mut q = c.prepare_cached("SELECT workspace_id,resource_id FROM workspace_resources")?;
+        for r in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (workspace, thing) = r?;
+            p.workspaces.entry(workspace).or_default().things.insert(thing);
         }
         Ok(p)
     }
@@ -116,6 +156,7 @@ impl People {
             Sort::User => self.all.contains_key(&n.id).then_some(n.id).into_iter().collect(),
             Sort::Team => self.teams.get(&n.id).map(|t| t.members.clone()).unwrap_or_default(),
             Sort::Admins => self.admins.clone(),
+            Sort::Managers => self.workspaces.values().filter(|w| w.things.contains(&n.id)).flat_map(|w| w.managers.iter().copied()).collect(),
         }
     }
 
@@ -126,8 +167,12 @@ impl People {
     pub fn in_team(&self, team: i64, user: i64) -> bool {
         self.teams.get(&team).is_some_and(|t| t.members.contains(&user))
     }
-    pub fn in_project(&self, project: i64, user: i64) -> bool {
-        self.projects.get(&project).is_some_and(|m| m.contains(&user))
+    pub fn in_workspace(&self, workspace: i64, user: i64) -> bool {
+        self.workspaces.get(&workspace).is_some_and(|w| w.members.contains(&user))
+    }
+    /// Does this manager run a workspace that both the other one and the thing are in?
+    pub fn looks_after(&self, manager: i64, user: i64, thing: i64) -> bool {
+        self.workspaces.values().any(|w| w.managers.contains(&manager) && w.members.contains(&user) && w.things.contains(&thing))
     }
 
     /// The levels as others read them: who is named, and with `faces` also who that is in person. Without the one who asks,
@@ -155,6 +200,7 @@ impl People {
             Sort::User => self.all.get(&n.id).map(|x| x.name.clone()).unwrap_or_else(|| "Someone who left".into()),
             Sort::Team => self.teams.get(&n.id).map(|t| t.name.clone()).unwrap_or_else(|| "A deleted team".into()),
             Sort::Admins => "Admins".into(),
+            Sort::Managers => "Workspace managers".into(),
         }
     }
 
@@ -164,6 +210,7 @@ impl People {
             Sort::User => self.label(n),
             Sort::Team => format!("someone in {}", self.label(n)),
             Sort::Admins => "an admin".into(),
+            Sort::Managers => "a manager of the workspace".into(),
         }
     }
 }
@@ -338,6 +385,9 @@ pub fn check(r: &mut Rule, people: &People) -> ApiResult<()> {
     }
     for (i, s) in r.steps.iter_mut().enumerate() {
         let mut seen = HashSet::new();
+        for n in s.who.iter_mut().filter(|n| matches!(n.kind, Sort::Admins | Sort::Managers)) {
+            n.id = 0;
+        }
         s.who.retain(|n| seen.insert(*n));
         if s.who.is_empty() || s.who.len() > 20 {
             return Err(AppError::bad(format!("Choose who approves at level {}", i + 1)));
@@ -346,7 +396,7 @@ pub fn check(r: &mut Rule, people: &People) -> ApiResult<()> {
             let known = match n.kind {
                 Sort::User => people.all.contains_key(&n.id),
                 Sort::Team => people.teams.contains_key(&n.id),
-                Sort::Admins => true,
+                Sort::Admins | Sort::Managers => true,
             };
             if !known {
                 return Err(AppError::bad(format!("Someone at level {} doesn't exist anymore", i + 1)));

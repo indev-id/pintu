@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""People: messages with their own Slack, mail server and webhook, approval codes, rules, teams, projects and lost sign-ins. Needs no Docker."""
+"""People: messages with their own Slack, mail server and webhook, approval codes, rules, teams, workspaces and lost sign-ins. Needs no Docker."""
 import base64, csv, email, email.policy, hashlib, hmac, http.server, io, json, re, socketserver, subprocess, threading, time, traceback, urllib.parse
 from lib import *
 
@@ -125,7 +125,7 @@ try:
     ok("saving the dots keeps the secret", s == 200 and all(x["error"] is None for x in anna.post("/settings/test")[1]), anna.post("/settings/test")[1])
     ok("a test reaches Slack, email and the webhook", len(mails) >= 1 and len(hooks) >= 1 and len(slack) >= 2)
     raw = (DATA / "pintu.db").read_bytes() + (DATA / "pintu.db-wal").read_bytes()
-    ok("secrets are not readable in the database", b"xoxb-test" not in raw and b"hooked" not in raw)
+    ok("nothing in the database can be read without the key", not any(x in raw for x in (b"xoxb-test", b"hooked", b"anna@example.com", b"Anna", b"CREATE TABLE", b"SQLite format")))
 
     links = {}
     for n in ("budi", "cici", "dewi", "eko"):
@@ -244,7 +244,7 @@ try:
     print("\nTeams")
     s, r = anna.post("/teams", {"name": "Backend", "members": [ids["budi"]]})
     team = anna.get("/teams")[1][0]["id"]
-    use("web", rule("Backend lead", [{"mode": "any", "who": [{"kind": "team", "id": team}]}]), [team])
+    use("web", lead := rule("Backend lead", [{"mode": "any", "who": [{"kind": "team", "id": team}]}]), [team])
     names = lambda h: {x["name"] for x in h.get("/resources")[1]}
     ok("only the team sees it", "web" in names(budi) and "web" not in names(cici))
     s, r = cici.post("/requests", {"resource": res["web"]["id"], "level": "connect", "minutes": 60, "reason": "x"})
@@ -253,34 +253,34 @@ try:
     s, r = anna.delete(f"/teams/{team}")
     ok("a team that a rule needs can't be removed by accident", s == 409 and "still needs" in r["error"], (s, r))
 
-    print("\nProjects")
-    ok("members can't make one", budi.post("/projects", {"name": "Mine"})[0] == 403)
-    s, r = anna.post("/projects", {"name": "Shop", "note": "Checkout and payments"})
+    print("\nWorkspaces")
+    ok("members can't make one", budi.post("/workspaces", {"name": "Mine"})[0] == 403)
+    s, r = anna.post("/workspaces", {"name": "Shop", "note": "Checkout and payments"})
     shop = r["id"]
-    ok("an admin can, once with each name", s == 200 and anna.post("/projects", {"name": "shop"})[0] == 409, r)
+    ok("an admin can, once with each name", s == 200 and anna.post("/workspaces", {"name": "shop"})[0] == 409, r)
     log_id, web_id = res["app-log"]["id"], res["web"]["id"]
-    ok("a level must exist", anna.put(f"/projects/{shop}/resources", {"resources": [{"id": log_id, "level": "write", "minutes": 60}]})[0] == 400)
-    s, r = anna.put(f"/projects/{shop}/resources", {"resources": [{"id": log_id, "level": "read", "minutes": 120}, {"id": web_id}]})
-    ok("what is in a project is only for the people in it", s == 200 and "app-log" not in names(eko) and eko.post("/requests", {"resource": log_id, "level": "read", "minutes": 60, "reason": "x"})[0] == 400 and eko.get(f"/resources/{log_id}/deciders")[0] == 404, names(eko))
+    ok("a level must exist", anna.put(f"/workspaces/{shop}/resources", {"resources": [{"id": log_id, "level": "write", "minutes": 60}]})[0] == 400)
+    s, r = anna.put(f"/workspaces/{shop}/resources", {"resources": [{"id": log_id, "level": "read", "minutes": 120}, {"id": web_id}]})
+    ok("what is in a workspace is only for the people in it", s == 200 and "app-log" not in names(eko) and eko.post("/requests", {"resource": log_id, "level": "read", "minutes": 60, "reason": "x"})[0] == 400 and eko.get(f"/resources/{log_id}/deciders")[0] == 404, names(eko))
     ok("whoever already has access keeps seeing it, but can't ask for more", "app-log" in names(cici) and not next(x for x in cici.get("/resources")[1] if x["name"] == "app-log")["ask"] and cici.post("/requests", {"resource": log_id, "level": "read", "minutes": 60, "reason": "x"})[0] == 400)
-    ok("others don't hear of the project", cici.get("/projects")[1] == [] and cici.get(f"/projects/{shop}")[0] == 404)
+    ok("others don't hear of the workspace", cici.get("/workspaces")[1] == [] and cici.get(f"/workspaces/{shop}")[0] == 404)
     n1 = len(slack)
-    s, r = anna.post(f"/projects/{shop}/members", {"users": [ids["eko"], ids["anna"]]})
-    mine = lambda h: [g for g in h.get("/grants")[1] if g["status"] == "active" and g["project"] == "Shop"]
+    s, r = anna.post(f"/workspaces/{shop}/members", {"users": [ids["eko"], ids["anna"]]})
+    mine = lambda h: [g for g in h.get("/grants")[1] if g["status"] == "active" and g["workspace"] == "Shop"]
     g = mine(eko)
     ok("someone who is added gets the starter access right away", s == 200 and len(g) == 1 and g[0]["level"] == "read" and g[0]["otp"] and g[0]["given_by"] == "Anna" and 119 < (g[0]["expires_at"] - g[0]["created_at"]) / 60000 < 121, g)
-    ok("and sees the rest, to ask for it", {"app-log", "web"} <= names(eko) and [p["name"] for x in eko.get("/resources")[1] if x["name"] == "web" for p in x["projects"]] == ["Shop"])
-    ok("and hears about it", wait(lambda: any("project Shop" in t and "read on app-log" in t and "web" in t for t in dm("eko", n1)), 5), dm("eko", n1))
+    ok("and sees the rest, to ask for it", {"app-log", "web"} <= names(eko) and [p["name"] for x in eko.get("/resources")[1] if x["name"] == "web" for p in x["workspaces"]] == ["Shop"])
+    ok("and hears about it", wait(lambda: any("workspace Shop" in t and "read on app-log" in t and "web" in t for t in dm("eko", n1)), 5), dm("eko", n1))
     ok("but an admin gives nothing to themselves", mine(anna) == [])
-    anna.post(f"/projects/{shop}/members", {"users": [ids["eko"], ids["budi"]]})
+    anna.post(f"/workspaces/{shop}/members", {"users": [ids["eko"], ids["budi"]]})
     ok("adding someone twice gives nothing twice", len(mine(eko)) == 1)
-    p = budi.get(f"/projects/{shop}")[1]
+    p = budi.get(f"/workspaces/{shop}")[1]
     ok("colleagues see names, not addresses or progress", {m["name"] for m in p["members"]} == {"Anna", "Budi", "Eko"} and not any("email" in m or "progress" in m for m in p["members"] if not m["me"]) and p["invites"] == [], p["members"])
-    ok("members change nothing", budi.post(f"/projects/{shop}/members", {"users": [ids["cici"]]})[0] == 403 and budi.delete(f"/projects/{shop}/members/{ids['eko']}")[0] == 403 and budi.put(f"/projects/{shop}/resources", {"resources": []})[0] == 403 and budi.delete(f"/projects/{shop}")[0] == 403)
+    ok("members change nothing", budi.post(f"/workspaces/{shop}/members", {"users": [ids["cici"]]})[0] == 403 and budi.delete(f"/workspaces/{shop}/members/{ids['eko']}")[0] == 403 and budi.put(f"/workspaces/{shop}/resources", {"resources": []})[0] == 403 and budi.delete(f"/workspaces/{shop}")[0] == 403)
 
-    def join(by, n, project):
+    def join(by, n, workspace):
         MEMBERS[f"{n}@example.com"] = f"U{len(MEMBERS)}"
-        s, r = by.post("/invites", {"emails": [f"{n}@example.com"], "role": "member", "project": project})
+        s, r = by.post("/invites", {"emails": [f"{n}@example.com"], "role": "member", "workspace": workspace})
         assert s == 200, r
         return r["invited"][0]["link"].split("#")[1]
 
@@ -291,7 +291,7 @@ try:
         h.enroll()
         return h
     token = join(anna, "fajar", shop)
-    ok("an invitation can be for a project", Http(URL).post("/auth/join/look", {"token": token})[1]["project"] == "Shop" and [i["email"] for i in anna.get(f"/projects/{shop}")[1]["invites"]] == ["fajar@example.com"] and any("project Shop" in b for t, _, b in mails if t == "fajar@example.com"))
+    ok("an invitation can be for a workspace", Http(URL).post("/auth/join/look", {"token": token})[1]["workspace"] == "Shop" and [i["email"] for i in anna.get(f"/workspaces/{shop}")[1]["invites"]] == ["fajar@example.com"] and any("workspace Shop" in b for t, _, b in mails if t == "fajar@example.com"))
     fajar = accept(token, "fajar")
     ok("then the first day starts with access", len(mine(fajar)) == 1 and "app-log" in names(fajar) and fajar.get("/progress")[1] == {"two_factor": True, "computer": False, "used": False}, mine(fajar))
     anna.put(f"/users/{ids['dewi']}", {"role": "admin"})
@@ -300,19 +300,93 @@ try:
     ok("a link stops working when the one who made it is no admin anymore", Http(URL).post("/auth/join", {"token": token, "name": "Gita", "password": PW})[0] == 400 and Http(URL).post("/auth/join/look", {"token": token})[0] == 400 and not any(i["email"] == "gita@example.com" for i in anna.get("/invites")[1]))
     gita = accept(join(anna, "gita", None), "gita")
     q = ask(eko, "web")
-    ok("requests can be narrowed to a project", {x["resource"]["name"] for x in anna.get(f"/requests/history?project={shop}")[1]["list"]} == {"app-log", "web"} and anna.get("/requests/history?project=999")[1]["list"] == [])
+    ok("requests can be narrowed to a workspace", {x["resource"]["name"] for x in anna.get(f"/requests/history?workspace={shop}")[1]["list"]} == {"app-log", "web"} and anna.get("/requests/history?workspace=999")[1]["list"] == [])
     s, r = anna.post("/grants", {"user_id": ids["eko"], "resource": web_id, "level": "connect", "minutes": 60})
-    s, r = anna.delete(f"/projects/{shop}/members/{ids['eko']}")
+    s, r = anna.delete(f"/workspaces/{shop}/members/{ids['eko']}")
     left = [g["resource"]["name"] for g in eko.get("/grants")[1] if g["status"] == "active" and g["resource"]["name"] == "app-log"]
     ok("someone who leaves loses what came with it", s == 200 and mine(eko) == [] and not left and "app-log" not in names(eko), (r, left, names(eko)))
     ok("but keeps what an admin gave them by hand", "web" in names(eko))
     ok("a request that still waited ends too", eko.get(f"/requests/{q}")[1]["status"] == "cancelled")
     ok("other access stays unless you say so", any(g["resource"]["name"] == "web" and g["status"] == "active" for g in eko.get("/grants")[1]))
-    anna.post(f"/projects/{shop}/members", {"users": [ids["eko"]]}); anna.delete(f"/projects/{shop}/members/{ids['eko']}?all=true")
+    anna.post(f"/workspaces/{shop}/members", {"users": [ids["eko"]]}); anna.delete(f"/workspaces/{shop}/members/{ids['eko']}?all=true")
     ok("and goes when you do", not any(g["status"] == "active" and g["resource"]["name"] in ("web", "app-log") for g in eko.get("/grants")[1]))
-    s, r = anna.put(f"/projects/{shop}/resources", {"resources": [{"id": web_id}]})
-    ok("so does what is taken out of the project", s == 200 and mine(fajar) == [])
-    ok("removing the project opens it up again", anna.delete(f"/projects/{shop}")[0] == 200 and "app-log" in names(cici) and "web" not in names(cici) and anna.get("/projects")[1] == [])
+    s, r = anna.put(f"/workspaces/{shop}/resources", {"resources": [{"id": web_id}]})
+    ok("so does what is taken out of the workspace", s == 200 and mine(fajar) == [])
+    ok("removing the workspace opens it up again", anna.delete(f"/workspaces/{shop}")[0] == 200 and "app-log" in names(cici) and "web" not in names(cici) and anna.get("/workspaces")[1] == [])
+
+    print("\nWho looks after a workspace")
+    ids.update({u["name"].lower(): u["id"] for u in anna.get("/users")[1]})
+    s, r = anna.post("/workspaces", {"name": "Lab", "note": "", "stage": "nonsense"})
+    ok("what a workspace is for is one of a few words", s == 400, r)
+    lab = anna.post("/workspaces", {"name": "Lab", "note": "To try things", "stage": "dev"})[1]["id"]
+    other = anna.post("/workspaces", {"name": "Office", "note": "", "stage": "prod"})[1]["id"]
+    anna.put(f"/workspaces/{lab}/resources", {"resources": [{"id": log_id, "level": "read", "minutes": 60}, {"id": web_id}]})
+    anna.post(f"/workspaces/{lab}/members", {"users": [ids["cici"], ids["eko"]]}); anna.post(f"/workspaces/{other}/members", {"users": [ids["dewi"]]})
+    spaces = lambda h: {(w["name"], w["stage"], w["manage"]) for w in h.get("/me")[1]["spaces"]}
+    ok("people can switch between the workspaces that they are in", spaces(cici) == {("Lab", "dev", False)} and spaces(dewi) == {("Office", "prod", False)} and spaces(budi) == set() and len(spaces(anna)) == 2, spaces(cici))
+    ok("nobody makes themselves a manager", cici.put(f"/workspaces/{lab}/members/{ids['cici']}", {"manager": True})[0] == 403 and cici.post(f"/workspaces/{lab}/people", {"emails": ["budi@example.com"]})[0] == 403)
+    n1 = len(slack)
+    s, r = anna.put(f"/workspaces/{lab}/members/{ids['cici']}", {"manager": True})
+    ok("an admin makes someone a manager, who hears about it", s == 200 and spaces(cici) == {("Lab", "dev", True)} and wait(lambda: any("You now manage the workspace Lab" in t for t in dm("cici", n1)), 5), dm("cici", n1))
+    p = cici.get(f"/workspaces/{lab}")[1]
+    ok("who then sees how far the others are", p["manage"] and all("email" in m and "progress" in m for m in p["members"]), p["members"])
+    n1, m1 = len(slack), len(mails)
+    s, r = cici.post(f"/workspaces/{lab}/people", {"emails": ["budi@example.com", "ivan@example.com"]})
+    ok("a manager brings people in", s == 200 and [x["name"] for x in r["added"]] == ["Budi"] and spaces(budi) == {("Lab", "dev", False)}, r)
+    ok("and invites those who are new, without seeing the link", r["invited"] == [{"email": "ivan@example.com", "sent": True}] and "/join#" not in json.dumps([r, cici.get(f"/workspaces/{lab}")[1]]) and any(t == "ivan@example.com" for t, _, _ in mails[m1:]), r)
+    ok("the admins hear about that", wait(lambda: any("ivan@example.com" in t for t in dm("anna", n1)), 5), dm("anna", n1))
+    i = next(x for x in cici.get(f"/workspaces/{lab}")[1]["invites"])
+    ok("only as a member, and only for there", i["role"] == "member" and cici.post("/invites", {"emails": ["x@example.com"], "role": "admin", "workspace": None})[0] == 403 and cici.get("/invites")[0] == 403)
+    ok("an invitation can be taken back", dewi.delete(f"/workspaces/{lab}/invites/{i['id']}")[0] == 404 and cici.delete(f"/workspaces/{lab}/invites/{i['id']}")[0] == 200 and not cici.get(f"/workspaces/{lab}")[1]["invites"])
+    anna.put("/settings", {"managers_invite": False})
+    s, r = cici.post(f"/workspaces/{lab}/people", {"emails": ["ivan@example.com"]})
+    ok("admins can keep inviting to themselves", s == 200 and not r["invited"] and "An admin has to invite them" in r["refused"][0]["why"], r)
+    anna.put("/settings", {"managers_invite": True})
+    ok("what is in the workspace stays with the admins", {cici.put(f"/workspaces/{lab}/resources", {"resources": []})[0], cici.delete(f"/workspaces/{lab}")[0], cici.put(f"/workspaces/{lab}", {"name": "Mine", "note": "", "stage": ""})[0]} == {403})
+    ok("other workspaces stay closed", cici.get(f"/workspaces/{other}")[0] == 404 and cici.post(f"/workspaces/{other}/people", {"emails": ["budi@example.com"]})[0] == 404 and cici.delete(f"/workspaces/{other}/members/{ids['dewi']}")[0] == 404)
+
+    use("web", rule("Whoever runs it", [{"mode": "any", "who": [{"kind": "managers"}]}]))
+    q = ask(eko, "web")
+    ok("a rule can want the yes of a manager", eko.get(f"/requests/{q}")[1]["status"] == "pending" and cici.get(f"/requests/{q}")[1]["can_approve"] and not budi.get(f"/requests/{q}")[1].get("can_approve") and dewi.post(f"/requests/{q}/approve")[0] in (403, 404), cici.get(f"/requests/{q}"))
+    ok("and gets it", cici.post(f"/requests/{q}/approve")[0] == 200 and eko.get(f"/requests/{q}")[1]["status"] == "approved")
+    s, r = cici.post("/requests", {"resource": web_id, "level": "connect", "minutes": 60, "reason": "x"})
+    ok("but not for themselves: the only manager has to be told that nobody else could", s == 400 and "Nobody can approve" in r["error"], r)
+    give = lambda h, n, **more: h.post("/grants", {"user_id": ids[n], "resource": web_id, "level": "connect", "minutes": 60, **more})
+    s, r = give(cici, "budi")
+    ok("a manager gives access where their own yes is enough", s == 200 and r["request"] is None and any(g["resource"]["name"] == "web" and g["status"] == "active" and g["given_by"] == "Cici" for g in budi.get("/grants")[1]), r)
+    ok("for no longer than the rule allows", give(cici, "budi", minutes=500_000)[0] == 400, give(cici, "budi", minutes=500_000))
+    ok("not to themselves, and not to people elsewhere", give(cici, "cici")[0] == 403 and give(cici, "dewi")[0] == 403 and give(cici, "gita")[0] == 403)
+    ok("others give nothing at all", give(budi, "eko")[0] == 403 and give(eko, "budi")[0] == 403)
+    use("web", rule("Runs it, then Dewi", [{"mode": "any", "who": [{"kind": "managers"}]}, {"mode": "any", "who": [one("dewi")]}]))
+    n1 = len(slack)
+    s, r = give(cici, "eko")
+    q = r["request"]
+    v = eko.get(f"/requests/{q}")[1]
+    ok("where others have to say yes too, it becomes a request", s == 200 and q and v["status"] == "pending" and v["mine"] and dewi.get(f"/requests/{q}")[1]["can_approve"], (r, v))
+    ok("and the audit log knows who asked for whom", any(l["who"] == "Cici" and "Eko" in l["text"] for l in anna.get("/audit?about=request")[1]), anna.get("/audit?about=request")[1][:2])
+    ok("the last one still decides", dewi.post(f"/requests/{q}/approve")[0] == 200 and eko.get(f"/requests/{q}")[1]["status"] == "approved", eko.get(f"/requests/{q}")[1])
+
+    s, r = cici.delete(f"/workspaces/{lab}/members/{ids['budi']}")
+    ok("a manager takes someone out", s == 200 and spaces(budi) == set() and "app-log" not in {g["resource"]["name"] for g in budi.get("/grants")[1] if g["status"] == "active" and g["workspace"] == "Lab"}, r)
+    n1 = len(slack)
+    cici.put(f"/workspaces/{lab}/members/{ids['eko']}", {"manager": True})
+    ok("and makes others managers, which the admins hear", ("Lab", "dev", True) in spaces(eko) and wait(lambda: any("Eko" in t and "manager" in t for t in dm("anna", n1)), 5), dm("anna", n1))
+    eko.put(f"/workspaces/{lab}/members/{ids['cici']}", {"manager": False})
+    ok("whoever isn't one anymore can do nothing", cici.post(f"/workspaces/{lab}/people", {"emails": ["budi@example.com"]})[0] == 403 and give(cici, "eko")[0] == 403 and spaces(cici) == {("Lab", "dev", False)})
+    seen = {l["action"] for l in anna.get(f"/audit?workspace={lab}")[1]}
+    ok("all of it is in the audit log", {"workspace.manager", "workspace.unmanager", "workspace.enter", "workspace.leave", "user.invite", "user.uninvite"} <= seen, seen)
+
+    print("\nFaces")
+    faces = lambda: anna.get("/me")[1]["faces"]
+    first = faces()
+    keys = re.search(r"FACES: \[&str; \d+\] = \[(.*?)\]", (ROOT / "src/server/faces.rs").read_text(), re.S)[1]
+    ok("everyone has one of the 50", len(re.findall(r'"\w[\w-]*"', keys)) == 50 and all(f'"{f}"' in keys for f in first.values()) and str(ids["budi"]) in first, first)
+    ok("the same one every time", faces() == first)
+    want = next(f for f in re.findall(r'"(\w[\w-]*)"', keys) if f != first[str(ids["budi"])])
+    ok("people choose another one", budi.put("/auth/profile", {"name": "Budi", "face": want})[0] == 200 and faces()[str(ids["budi"])] == want, faces())
+    ok("but nothing else than a face", budi.put("/auth/profile", {"name": "Budi", "face": "<svg>"})[0] == 400)
+    anna.delete(f"/workspaces/{lab}"); anna.delete(f"/workspaces/{other}")
+    use("web", lead, [team])
 
     print("\nAsking from Slack")
 
@@ -451,11 +525,11 @@ try:
     ok("as a file for a spreadsheet", s == 200 and text.startswith("request,asked_at,") and len(list(csv.reader(io.StringIO(text)))) == len(r) + 1, text[:300])
     ok("without the ones that others may not see", len(list(csv.reader(io.StringIO(budi.get("/requests/history.csv")[1])))) == len(can) + 1)
     ok("the audit log is whole", anna.get("/audit/verify")[1]["ok"])
-    log = anna.get("/audit?about=project")[1]
-    ok("the audit log can be narrowed to a subject, a person and a time", log and all(l["action"].startswith("project.") for l in log) and all(l["by"] == ids["dewi"] or l["about"]["user"]["id"] == ids["dewi"] for l in anna.get(f"/audit?user={ids['dewi']}")[1]) and anna.get(f"/audit?from={int(time.time() * 1000) + 60000}")[1] == [])
+    log = anna.get("/audit?about=workspace")[1]
+    ok("the audit log can be narrowed to a subject, a person and a time", log and all(l["action"].startswith("workspace.") for l in log) and all(l["by"] == ids["dewi"] or l["about"]["user"]["id"] == ids["dewi"] for l in anna.get(f"/audit?user={ids['dewi']}")[1]) and anna.get(f"/audit?from={int(time.time() * 1000) + 60000}")[1] == [])
     lines = anna.get(f"/audit?resource={res['app-log']['id']}")[1]
     ok("a line says who it is about, and what", lines and all(l["about"]["resource"]["name"] == "app-log" for l in lines) and any(l["action"] == "request.approve" and l["about"]["user"]["id"] != l["by"] and l["about"]["level"] == "read" and l["about"]["request"] for l in lines), lines[:3])
-    ok("also by project", all(l["about"]["project"]["id"] == shop for l in anna.get(f"/audit?project={shop}")[1]) and anna.get(f"/audit?project={shop}")[1])
+    ok("also by workspace", all(l["about"]["workspace"]["id"] == shop for l in anna.get(f"/audit?workspace={shop}")[1]) and anna.get(f"/audit?workspace={shop}")[1])
     print("\nWhat one person alone can do")
     anna.put(f"/users/{ids['dewi']}", {"role": "admin"})
     told = lambda name, what, since: wait(lambda: any(what in t for t in dm(name, since)), 5)

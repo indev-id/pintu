@@ -1,5 +1,25 @@
 # Changelog
 
+## Not released yet
+
+**Before you upgrade, make a backup.** pintu encrypts its database at the first start. 0.2.0 can't open it afterwards. Upgrade the server before the agents.
+
+- Kubernetes: people get a service account of their own for one use, with `view`, `edit` or `admin` in the namespaces you choose. `pintu connect NAME -- kubectl …` works right away, without touching your own kubeconfig. The agent can run inside of the cluster and joins by itself
+- The whole database is encrypted, with everything in it, and so are backups. Before, only the secrets were
+- Projects are now workspaces. Say whether one is for development, testing, staging or production, and switch between yours on top of the page
+- Workspaces can have managers. They bring people in, take them out, and give access where the rule accepts their yes. Rules can ask for "the workspace managers"
+- Two looks: the team view, where everyone asks, approves and gives access, and the admin panel, for setting up and looking back
+- Giving access follows the rule too, also for admins: if others have to say yes, it becomes a request
+- 50 pictures to choose from instead of initials. Everyone starts with one that fits their email address
+- Lines that install an agent show the address of pintu, and you can change it on the page, for example for a private network. It says when an address can't work from another machine
+- AI assistants like Claude Code, Cursor, VS Code, Codex and Gemini CLI can look things up in pintu and ask for access, over MCP
+- Everyone makes personal tokens for them, under **AI assistants**. A token always ends, and only works there
+- An assistant never approves, never sees a password or a key, and changes no settings
+- Admins see and remove the tokens of everyone, and can turn assistants off
+- A new start page for members: the last 20 things they used, one click to open one again, and tabs for what they have, what they can request, and their requests
+- A search for members on top of every page, also with ⌘K, Ctrl+K or `/`. It finds servers, databases, files, requests and projects, and connects or asks right there
+- Cards of servers and databases always have the same lines: what it is, the levels, the time left or who approves, and the buttons
+
 ## 0.2.0
 
 Temporary keys for files, next to the accounts for databases and servers.

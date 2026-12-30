@@ -10,6 +10,7 @@
 #
 # Options, as environment variables:
 #   PINTU_URL=https://pintu.example.com   server: how people reach it (first install only)
+#                                        others: where your server is, when this machine reaches it at another address
 #   PINTU_LISTEN=127.0.0.1:3010          server: where it listens (first install only)
 #   PINTU_NAME=prod-1                    agent: its name, instead of the name of the machine
 #   PINTU_INSECURE=1                     agent: allow a server without https, on a network nobody else can listen on
@@ -134,10 +135,13 @@ need_root() {
 }
 
 install_client() {
+  SERVER=${PINTU_URL:-$SERVER}
   put_program
   say ""
   say "Now sign in:"
-  printf '\n  \033[1mpintu login %s\033[0m\n\n' "${SERVER:-https://pintu.example.com}"
+  plain=""
+  case "$SERVER" in http://localhost|http://localhost:*|http://127.*) ;; http://*) plain=" --insecure" ;; esac
+  printf '\n  \033[1mpintu login %s%s\033[0m\n\n' "${SERVER:-https://pintu.example.com}" "$plain"
   case ":$PATH:" in *":$PREFIX/bin:"*) ;; *) say "$PREFIX/bin is not in your PATH, so add it first."; say "" ;; esac
 }
 
@@ -190,7 +194,7 @@ install_server() {
     printf '\n  \033[1m%s\033[0m\n\n' "$link"
   fi
   say "  Settings  /etc/pintu/pintu.env"
-  say "  Data      /var/lib/pintu  (back up pintu.key too, it opens the rest)"
+  say "  Data      /var/lib/pintu  (encrypted. Back up pintu.key too, nothing opens without it)"
   say "  Logs      sudo journalctl -u pintu"
   say ""
 }
@@ -198,7 +202,7 @@ install_server() {
 install_agent() {
   need_root
   token=${1:-}
-  [ -n "$SERVER" ] || SERVER=${PINTU_URL:-}
+  SERVER=${PINTU_URL:-$SERVER}
   put_program
   conf=/etc/pintu/agent.toml
   if [ "$os" = linux ] && [ -n "$systemd" ]; then make_user pintu-agent /var/lib/pintu-agent; else $SUDO mkdir -p /etc/pintu /var/lib/pintu-agent; fi

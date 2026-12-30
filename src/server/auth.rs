@@ -3,7 +3,7 @@
 use super::audit::{self, On, Who};
 use super::crypto;
 use super::error::{ApiResult, AppError};
-use super::{limits, notify, App, AppState};
+use super::{faces, limits, notify, App, AppState};
 use argon2::password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
@@ -53,6 +53,26 @@ impl Role {
     }
 }
 
+/// How someone comes here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    Web,
+    Cli,
+    Slack,
+    /// An AI assistant, with a personal token.
+    Mcp,
+}
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Web => "web",
+            Via::Cli => "cli",
+            Via::Slack => "slack",
+            Via::Mcp => "mcp",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct User {
     pub id: i64,
@@ -61,8 +81,7 @@ pub struct User {
     pub role: Role,
     pub two_factor: bool,
     pub ip: String,
-    /// Signed in with the command line, not a browser.
-    pub token: bool,
+    pub via: Via,
     /// The fingerprint of this sign-in.
     pub session: String,
     confirmed_at: i64,
@@ -79,10 +98,6 @@ impl User {
     }
     pub fn sees_all(&self) -> bool {
         self.role != Role::Member
-    }
-    /// How they came here, for the history of requests.
-    pub fn via(&self) -> &'static str {
-        if self.token { "cli" } else { "web" }
     }
     fn json(&self) -> Value {
         json!({ "id": self.id, "email": self.email, "name": self.name, "role": self.role.as_str(), "two_factor": self.two_factor })
@@ -111,31 +126,50 @@ impl FromRequestParts<AppState> for Signed {
     async fn from_request_parts(p: &mut Parts, app: &AppState) -> Result<Self, AppError> {
         let ip = Ip::from_request_parts(p, app).await?.0;
         let bearer = p.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(String::from);
-        let (secret, kind) = match bearer {
-            Some(b) => (b, "cli"),
-            None => (cookie(&p.headers).ok_or(AppError::Unauthorized)?, "web"),
+        let (secret, via) = match bearer {
+            Some(b) => (b, Via::Cli),
+            None => (cookie(&p.headers).ok_or(AppError::Unauthorized)?, Via::Web),
         };
         let otp = p.headers.get("x-pintu-otp").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        let hash = sha256_hex(&secret);
+        Ok(Signed(app.holder(&secret, via, ip, otp).await?.user))
+    }
+}
+
+/// Whose secret it was, and what is written down with it.
+pub struct Held {
+    pub user: User,
+    pub name: String,
+    pub scope: String,
+}
+
+impl App {
+    /// Whose sign-in or token this is. One kind is never good for another: a token for an assistant opens nothing else.
+    pub async fn holder(self: &AppState, secret: &str, via: Via, ip: String, otp: String) -> ApiResult<Held> {
+        let hash = sha256_hex(secret);
         let (h, now) = (hash.clone(), now_ms());
-        let found = app
+        let (last, role, mut held) = self
             .db
             .read(move |c| {
                 let mut q = c.prepare_cached(
-                    "SELECT u.id,u.email,u.name,u.role,u.totp<>'',s.confirmed_at,s.last_used_at FROM sessions s JOIN users u ON u.id=s.user_id
+                    "SELECT u.id,u.email,u.name,u.role,u.totp<>'',s.confirmed_at,s.last_used_at,s.name,s.scope FROM sessions s JOIN users u ON u.id=s.user_id
                      WHERE s.token_hash=? AND s.kind=? AND s.expires_at>? AND u.removed=0",
                 )?;
-                let one = q.query_row((h, kind, now), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get(4)?, r.get(5)?, r.get::<_, i64>(6)?))).optional()?;
+                let one = q
+                    .query_row((&h, via.as_str(), now), |r| {
+                        let user = User { id: r.get(0)?, email: r.get(1)?, name: r.get(2)?, role: Role::Member, two_factor: r.get(4)?, confirmed_at: r.get(5)?, ip, via, session: h.clone(), otp };
+                        Ok((r.get::<_, i64>(6)?, r.get::<_, String>(3)?, Held { user, name: r.get(7)?, scope: r.get(8)? }))
+                    })
+                    .optional()?;
                 one.ok_or(AppError::Unauthorized)
             })
             .await?;
-        if found.6 < now - 60_000 {
+        held.user.role = Role::parse(&role).ok_or(AppError::Unauthorized)?;
+        if last < now - 60_000 {
             // Nobody has to wait for this.
-            let (db, h, ip) = (app.db.clone(), hash.clone(), ip.clone());
-            tokio::spawn(async move { db.write(move |c| Ok(c.execute("UPDATE sessions SET last_used_at=?, ip=? WHERE token_hash=?", (now, ip, h))?)).await });
+            let (db, ip) = (self.db.clone(), held.user.ip.clone());
+            tokio::spawn(async move { db.write(move |c| Ok(c.execute("UPDATE sessions SET last_used_at=?, ip=? WHERE token_hash=?", (now, ip, hash))?)).await });
         }
-        let role = Role::parse(&found.3).ok_or(AppError::Unauthorized)?;
-        Ok(Signed(User { id: found.0, email: found.1, name: found.2, role, two_factor: found.4, confirmed_at: found.5, ip, token: kind == "cli", session: hash, otp }))
+        Ok(held)
     }
 }
 
@@ -144,9 +178,7 @@ impl FromRequestParts<AppState> for User {
     type Rejection = AppError;
     async fn from_request_parts(p: &mut Parts, app: &AppState) -> Result<Self, AppError> {
         let Signed(u) = Signed::from_request_parts(p, app).await?;
-        if app.settings().require_2fa && !u.two_factor {
-            return Err(AppError::Need("enroll", "Set up your authenticator app first, in the web page of pintu".into()));
-        }
+        app.ready(&u)?;
         Ok(u)
     }
 }
@@ -171,6 +203,14 @@ impl FromRequestParts<AppState> for Overseer {
 }
 
 impl App {
+    /// An error for someone who still has to set up their authenticator app.
+    pub fn ready(&self, u: &User) -> ApiResult<()> {
+        if self.settings().require_2fa && !u.two_factor {
+            return Err(AppError::Need("enroll", "Set up your authenticator app first, in the web page of pintu".into()));
+        }
+        Ok(())
+    }
+
     /// Check a one-time code and use it up.
     async fn otp(self: &AppState, who: Who, code: &str) -> ApiResult<()> {
         enum Found {
@@ -282,6 +322,20 @@ pub fn email(s: &str) -> ApiResult<String> {
     let good = s.split_once('@').is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.starts_with('.') && !b.contains('@')) && s.len() <= 200 && !s.chars().any(|c| c.is_whitespace() || c.is_control() || "<>,;\"".contains(c));
     if good { Ok(s) } else { Err(AppError::bad("That is not an email address")) }
 }
+/// A list that someone typed or pasted, each once.
+pub fn emails(list: &[String]) -> ApiResult<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    for e in list {
+        let e = email(e).map_err(|_| AppError::bad(format!("{} is not an email address", e.trim())))?;
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    if out.is_empty() || out.len() > 100 {
+        return Err(AppError::bad("Enter between one and a hundred email addresses"));
+    }
+    Ok(out)
+}
 
 pub fn name(s: &str) -> ApiResult<String> {
     let s: String = s.trim().chars().filter(|c| !c.is_control()).collect();
@@ -325,16 +379,18 @@ pub async fn me(State(app): State<AppState>, signed: Result<Signed, AppError>) -
         Err(e) => return Err(e),
     };
     let u = user.clone();
-    let (people, todo): (i64, usize) = app
+    let (people, about): (i64, Value) = app
         .db
         .read(move |c| {
-            let todo = u.map(|u| super::requests::to_decide(c, &u)).transpose()?.unwrap_or(0);
-            Ok((c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?, todo))
+            let n = c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+            let Some(u) = u else { return Ok((n, json!({}))) };
+            let manages: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND manager)", [u.id], |r| r.get(0))?;
+            Ok((n, json!({ "todo": super::requests::to_decide(c, &u)?, "manages": manages, "spaces": super::workspaces::mine(c, &u)?, "faces": faces::all(c)? })))
         })
         .await?;
     let s = app.settings();
     let enroll = s.require_2fa && user.as_ref().is_some_and(|u| !u.two_factor);
-    Ok(Json(json!({ "setup": people == 0, "site_name": s.site_name, "base_url": app.base_url(), "require_2fa": s.require_2fa, "version": env!("CARGO_PKG_VERSION"), "enroll": enroll, "todo": todo, "user": user.map(|u| u.json()) })))
+    Ok(Json(json!({ "setup": people == 0, "site_name": s.site_name, "base_url": app.base_url(), "require_2fa": s.require_2fa, "version": env!("CARGO_PKG_VERSION"), "enroll": enroll, "todo": about["todo"].as_u64().unwrap_or(0), "manages": about["manages"], "spaces": about["spaces"], "managers_invite": s.managers_invite, "faces": about["faces"], "user": user.map(|u| u.json()) })))
 }
 
 #[derive(Deserialize)]
@@ -478,8 +534,8 @@ pub const LINK_DAYS: i64 = 3;
 pub struct Link<'a> {
     pub email: &'a str,
     pub role: &'a str,
-    /// The project that they start in.
-    pub project: Option<i64>,
+    /// The workspace that they start in.
+    pub workspace: Option<i64>,
     /// None: made with the command line of the server.
     pub by: Option<i64>,
 }
@@ -487,7 +543,7 @@ pub struct Link<'a> {
 /// A link for someone who can't sign in anymore. The old password keeps working until the link is used.
 pub fn reset(c: &Connection, w: &Who, email: &str) -> ApiResult<String> {
     let (id, name, email, role): (i64, String, String, String) = c.query_row("SELECT id,name,email,role FROM users WHERE email=? AND removed=0", [email.trim()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-    let token = invite(c, &Link { email: &email, role: &role, project: None, by: w.id })?;
+    let token = invite(c, &Link { email: &email, role: &role, workspace: None, by: w.id })?;
     audit::add(c, w, "user.reset", On::User(id), format!("Made a link for {name} to choose a new password"))?;
     Ok(token)
 }
@@ -497,14 +553,16 @@ pub fn invite(c: &Connection, l: &Link) -> ApiResult<String> {
     let (token, now) = (random_token(), now_ms());
     c.execute("DELETE FROM invites WHERE email=? OR expires_at<?", (l.email, now))?;
     c.execute(
-        "INSERT INTO invites(token_hash,email,role,project_id,invited_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?)",
-        (sha256_hex(&token), l.email, l.role, l.project, l.by, now, now + LINK_DAYS * 86_400_000),
+        "INSERT INTO invites(token_hash,email,role,workspace_id,invited_by,created_at,expires_at) VALUES(?,?,?,?,?,?,?)",
+        (sha256_hex(&token), l.email, l.role, l.workspace, l.by, now, now + LINK_DAYS * 86_400_000),
     )?;
     Ok(token)
 }
 
-/// A link is worth as much as the admin who made it. When they aren't one anymore, it isn't either.
-pub const LINK_WORKS: &str = "i.expires_at>? AND (i.invited_by IS NULL OR EXISTS(SELECT 1 FROM users a WHERE a.id=i.invited_by AND a.removed=0 AND a.role='admin'))";
+/// A link is worth as much as whoever made it. When they aren't an admin anymore, it isn't either. One from the manager of a
+/// workspace is only good for a new member of it, and never for the account of someone who is or was here.
+pub const LINK_WORKS: &str = "i.expires_at>? AND (i.invited_by IS NULL OR EXISTS(SELECT 1 FROM users a WHERE a.id=i.invited_by AND a.removed=0 AND (a.role='admin'
+    OR (i.role='member' AND EXISTS(SELECT 1 FROM workspace_members m WHERE m.workspace_id=i.workspace_id AND m.user_id=a.id AND m.manager) AND NOT EXISTS(SELECT 1 FROM users o WHERE o.email=i.email)))))";
 
 #[derive(Deserialize)]
 pub struct Token {
@@ -514,16 +572,16 @@ struct Invited {
     id: i64,
     email: String,
     role: String,
-    project: Option<i64>,
+    workspace: Option<i64>,
     by: Option<Who>,
 }
 fn invited(c: &Connection, token: &str) -> ApiResult<Invited> {
     let one = |r: &rusqlite::Row| {
         let by: Option<i64> = r.get(4)?;
         let name: Option<String> = r.get(5)?;
-        Ok(Invited { id: r.get(0)?, email: r.get(1)?, role: r.get(2)?, project: r.get(3)?, by: by.map(|id| Who { id: Some(id), name: name.unwrap_or_default(), ip: String::new() }) })
+        Ok(Invited { id: r.get(0)?, email: r.get(1)?, role: r.get(2)?, workspace: r.get(3)?, by: by.map(|id| Who { id: Some(id), name: name.unwrap_or_default(), ip: String::new() }) })
     };
-    c.query_row(&format!("SELECT i.id,i.email,i.role,i.project_id,i.invited_by,(SELECT name FROM users WHERE id=i.invited_by) FROM invites i WHERE {LINK_WORKS} AND i.token_hash=?"), (now_ms(), sha256_hex(token)), one)
+    c.query_row(&format!("SELECT i.id,i.email,i.role,i.workspace_id,i.invited_by,(SELECT name FROM users WHERE id=i.invited_by) FROM invites i WHERE {LINK_WORKS} AND i.token_hash=?"), (now_ms(), sha256_hex(token)), one)
         .optional()?
         .ok_or_else(|| AppError::bad("This link was already used, or is too old. Ask an admin for a new one"))
 }
@@ -533,9 +591,9 @@ pub async fn join_look(State(app): State<AppState>, Ip(ip): Ip, Json(t): Json<To
     app.db
         .read(move |c| {
             let i = invited(c, &t.token)?;
-            let project: Option<String> = i.project.map(|p| c.query_row("SELECT name FROM projects WHERE id=?", [p], |r| r.get(0))).transpose()?;
+            let workspace: Option<String> = i.workspace.map(|p| c.query_row("SELECT name FROM workspaces WHERE id=?", [p], |r| r.get(0))).transpose()?;
             let name: Option<String> = c.query_row("SELECT name FROM users WHERE email=? AND removed=0", [&i.email], |r| r.get(0)).optional()?;
-            Ok(Json(json!({ "email": i.email, "role": i.role, "name": name, "project": project })))
+            Ok(Json(json!({ "email": i.email, "role": i.role, "name": name, "workspace": workspace, "face": faces::face("", &i.email) })))
         })
         .await
 }
@@ -571,8 +629,8 @@ pub async fn join(State(app): State<AppState>, Ip(ip): Ip, h: HeaderMap, Json(b)
             };
             let what = if old.is_some() { "Chose a new password for" } else { "Joined as" };
             audit::add(c, &Who { id: Some(id), name, ip: ip.clone() }, "user.join", On::Nothing, format!("{what} {}", i.email))?;
-            if let (Some(project), Some(by)) = (i.project, i.by) {
-                super::projects::enter(c, &by, project, id)?;
+            if let (Some(workspace), Some(by)) = (i.workspace, i.by) {
+                super::workspaces::enter(c, &by, workspace, id)?;
             }
             // Someone new can be the one that a request was waiting for.
             let news = super::requests::tidy(c, &a, &Who::pintu())?;
@@ -667,16 +725,25 @@ pub async fn unenroll(State(app): State<AppState>, u: User) -> ApiResult<Json<Va
 #[derive(Deserialize)]
 pub struct Profile {
     name: String,
+    #[serde(default)]
+    face: String,
 }
 pub async fn profile(State(app): State<AppState>, u: User, Json(b): Json<Profile>) -> ApiResult<Json<Value>> {
     let name = name(&b.name)?;
+    if !b.face.is_empty() && !faces::FACES.contains(&b.face.as_str()) {
+        return Err(AppError::bad("Choose one of the avatars"));
+    }
     app.db
         .write(move |c| {
-            audit::add(c, &u.who(), "user.name", On::Nothing, format!("Changed their name to {name}"))?;
-            c.execute("UPDATE users SET name=? WHERE id=?", (name, u.id))?;
-            Ok(Json(json!({})))
+            if name != u.name {
+                audit::add(c, &u.who(), "user.name", On::Nothing, format!("Changed their name to {name}"))?;
+            }
+            c.execute("UPDATE users SET name=?1, face=CASE ?2 WHEN '' THEN face ELSE ?2 END WHERE id=?3", (name, b.face, u.id))?;
+            Ok(())
         })
-        .await
+        .await?;
+    app.changed();
+    Ok(Json(json!({})))
 }
 
 #[derive(Deserialize)]
@@ -711,7 +778,7 @@ pub async fn password(State(app): State<AppState>, u: User, Json(b): Json<Passwo
 pub async fn sessions(State(app): State<AppState>, u: User) -> ApiResult<Json<Value>> {
     app.db
         .read(move |c| {
-            let mut q = c.prepare("SELECT rowid,kind,name,ip,created_at,last_used_at,token_hash FROM sessions WHERE user_id=? AND expires_at>? ORDER BY last_used_at DESC")?;
+            let mut q = c.prepare("SELECT rowid,kind,name,ip,created_at,last_used_at,token_hash FROM sessions WHERE user_id=? AND expires_at>? AND kind<>'mcp' ORDER BY last_used_at DESC")?;
             let v: Vec<Value> = q
                 .query_map((u.id, now_ms()), |r| {
                     Ok(json!({ "id": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "ip": r.get::<_, String>(3)?, "created_at": r.get::<_, i64>(4)?, "last_used_at": r.get::<_, i64>(5)?, "current": r.get::<_, String>(6)? == u.session }))
@@ -722,7 +789,7 @@ pub async fn sessions(State(app): State<AppState>, u: User) -> ApiResult<Json<Va
         .await
 }
 pub async fn end_session(State(app): State<AppState>, u: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    app.db.write(move |c| Ok(c.execute("DELETE FROM sessions WHERE rowid=? AND user_id=?", (id, u.id))?)).await?;
+    app.db.write(move |c| Ok(c.execute("DELETE FROM sessions WHERE rowid=? AND user_id=? AND kind<>'mcp'", (id, u.id))?)).await?;
     Ok(Json(json!({})))
 }
 
@@ -793,7 +860,7 @@ pub async fn cli_look(State(app): State<AppState>, u: User, Json(b): Json<CliCod
     app.db.read(move |c| waiting(c, &b.code).map(|(_, name, ip)| Json(json!({ "name": name, "ip": ip, "yours": u.ip })))).await
 }
 pub async fn cli_confirm(State(app): State<AppState>, u: User, Json(b): Json<CliCode>) -> ApiResult<Json<Value>> {
-    if u.token {
+    if u.via != Via::Web {
         return Err(AppError::no("Confirm this in the browser"));
     }
     if !app.by_code.hit(&format!("cli:{}", u.id)) {
@@ -817,6 +884,6 @@ pub async fn cli_confirm(State(app): State<AppState>, u: User, Json(b): Json<Cli
 impl User {
     /// Someone that Slack vouches for. Good for asking, but never for approving or for using an access.
     pub fn from_slack(id: i64, email: String, name: String, role: Role, two_factor: bool) -> User {
-        User { id, email, name, role, two_factor, ip: "Slack".into(), token: false, session: String::new(), confirmed_at: 0, otp: String::new() }
+        User { id, email, name, role, two_factor, ip: "Slack".into(), via: Via::Slack, session: String::new(), confirmed_at: 0, otp: String::new() }
     }
 }

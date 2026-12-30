@@ -52,7 +52,7 @@ export function menu(anchor, items, opts = {}) {
   if (open?.anchor === anchor) return closePopup();
   const p = popup(anchor, html`<div class="menu" role="menu">${items.filter(Boolean).map((i, n) => i === '-' ? raw('<hr>') : i.s !== undefined ? i
     : i.href ? html`<a role="menuitem" href="${i.href}" ${raw(i.target ? 'target="_blank"' : '')}>${i.icon ? ic(i.icon) : ''}<span>${i.label}</span></a>`
-      : html`<button type="button" role="menuitem" data-n="${n}" class="${i.danger ? 'danger' : ''}">${i.icon ? ic(i.icon) : ''}<span>${i.label}</span></button>`)}</div>`,
+      : html`<button type="button" role="menuitem" data-n="${n}" class="${i.danger ? 'danger' : ''}">${i.pic || (i.icon ? ic(i.icon) : '')}<span>${i.label}</span>${i.end || ''}${i.on ? ic('check') : ''}</button>`)}</div>`,
   { align: 'end', ...opts, onClose: () => { anchor.setAttribute('aria-expanded', 'false'); opts.onClose?.(); } });
   p.anchor = anchor;
   anchor.setAttribute('aria-expanded', 'true');
@@ -189,7 +189,9 @@ const lexer = (rules) => {
 const LEX = {
   sql: lexer([['--.*$', 'com'], ["'[^']*'|"+'"[^"]*"|`[^`]*`'+"", 'str'], ['\\b(?:CREATE|GRANT|ALTER|ROLE|USER|LOGIN|CREATEROLE|PASSWORD|IDENTIFIED|BY|CONNECT|SELECT|PROCESS|ALL|TABLES|SEQUENCES|IN|ON|TO|WITH|OPTION|ADMIN|DATABASE|SCHEMA)\\b', 'kw']]),
   js: lexer([['"[^"]*"', 'str'], ['\\b(?:use|db)\\b', 'kw'], ['\\b\\w+(?=:)', 'key']]),
-  bash: lexer([['(?<=^|\\s)#.*$', 'com'], ["'[^']*'|\"(?:\\\\.|[^\"\\\\])*\"", 'str'], ['^(?:curl|sudo|docker|pintu)\\b', 'kw'], ['(?<=\\s)--?[A-Za-z][\\w-]*', 'key'], ['https?://[^\\s"\']+', 'num'], ['\\\\$', 'pun']]),
+  bash: lexer([['(?<=^|\\s)#.*$', 'com'], ["'[^']*'|\"(?:\\\\.|[^\"\\\\])*\"", 'str'], ['^(?:curl|sudo|docker|pintu|claude|gemini)\\b', 'kw'], ['(?<=\\s)--?[A-Za-z][\\w-]*', 'key'], ['https?://[^\\s"\']+', 'num'], ['\\\\$', 'pun']]),
+  json: lexer([['"[^"]*"(?=\\s*:)', 'key'], ['"[^"]*"', 'str']]),
+  toml: lexer([['^\\[.*\\]$', 'kw'], ['^[\\w-]+(?=\\s*=)', 'key'], ['"[^"]*"', 'str']]),
   text: (c) => esc(c),
 };
 /** For a shell, in quotes when it needs them. */
@@ -207,3 +209,36 @@ function enhance(root) {
   each('select:not([data-on])', mountSelect);
 }
 new MutationObserver((list) => { for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1 && n.isConnected) enhance(n); }).observe(document.documentElement, { childList: true, subtree: true });
+
+// ---------------------------------------------------------------- slides
+/** Cards in one row that slides, with arrows and a dot for each page. `id` remembers where someone was. */
+export const slides = (id, title, cards) => (cards.length ? html`<pintu-slides id="${id}"><div class="sec-h"><h2>${title}</h2><div class="end pager" hidden><button type="button" class="icon-btn" data-step="-1" aria-label="Back">${ic('back')}</button><span class="dots"></span><button type="button" class="icon-btn" data-step="1" aria-label="Next">${ic('chevron')}</button></div></div>
+  <div class="track" tabindex="0" role="group" aria-label="${title}">${cards}</div></pintu-slides>` : '');
+const slid = new Map();
+const DOTS = 8;
+customElements.define('pintu-slides', class extends HTMLElement {
+  connectedCallback() {
+    if (this.track) return;
+    const track = this.track = $('.track', this);
+    track.scrollLeft = slid.get(this.id) || 0;
+    track.addEventListener('scroll', () => { slid.set(this.id, track.scrollLeft); this.paint(); }, { passive: true });
+    on(this, 'click', '[data-step]', (_, b) => this.to(this.at + +b.dataset.step));
+    on(this, 'click', '[data-page]', (_, b) => this.to(+b.dataset.page));
+    this.sized = new ResizeObserver(() => this.paint()); this.sized.observe(track);
+    this.paint();
+  }
+  disconnectedCallback() { this.sized?.disconnect(); }
+  /** A page is what fits next to each other, with the space after it. */
+  get step() { return this.track.clientWidth + (parseFloat(getComputedStyle(this.track).columnGap) || 0); }
+  to(page) { this.track.scrollTo({ left: page * this.step, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); }
+  paint() {
+    const { track, step } = this, most = track.scrollWidth - track.clientWidth, pages = most > 2 ? Math.ceil(most / step - 0.02) + 1 : 1;
+    this.at = track.scrollLeft >= most - 2 ? pages - 1 : Math.min(pages - 1, Math.round(track.scrollLeft / step));
+    $('.pager', this).hidden = pages < 2;
+    const dots = $('.dots', this);
+    if (this.pages !== pages) dots.innerHTML = pages > DOTS ? '' : String(html`${Array.from({ length: pages }, (_, i) => html`<button type="button" data-page="${i}" aria-label="Page ${i + 1} of ${pages}"></button>`)}`);
+    this.pages = pages;
+    if (pages > DOTS) dots.textContent = `${this.at + 1} of ${pages}`; else $$('button', dots).forEach((b, i) => b.setAttribute('aria-current', i === this.at));
+    for (const b of $$('[data-step]', this)) b.setAttribute('aria-disabled', this.at + +b.dataset.step < 0 || this.at + +b.dataset.step >= pages);
+  }
+});

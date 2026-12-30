@@ -2,7 +2,7 @@
 import { html, $, on, api, reach, ApiError, dt, dur, clock, ic } from './lib.js';
 import { live } from './live.js';
 import { serverList } from './list.js';
-import { user, seesAll, page, head, bigHead, secHead, empty, note, stackIcon, levelTag, bytes, plural } from './common.js';
+import { user, overseer, seesAll, page, head, bigHead, secHead, empty, note, stackIcon, levelTag, bytes, plural } from './common.js';
 import { userOptions, resourceOptions } from './pick.js';
 import { facts, fact } from './metrics.js';
 import { readCast, study, player } from './player.js';
@@ -29,7 +29,7 @@ export async function viewRecordings({ root }) {
   const picks = [{ name: 'resource', label: 'Every server', options: resourceOptions(servers) }, { name: 'kind', label: 'Every kind', options: Object.entries(KINDS).map(([k, [, l]]) => [k, l]) }];
   if (all) picks.unshift({ name: 'user', label: 'Everyone', options: userOptions(everyone) });
   const list = serverList(root, {
-    path: '/recordings', size: 60, search: 'Search names and servers', picks, row, when: (r) => r.started_at, word: 'recording', also: access ? { access } : {},
+    path: '/recordings', size: 60, search: 'Search names and servers', picks, row, when: (r) => r.started_at, word: 'recording', also: { ...(access ? { access } : {}), ...(all || !overseer() ? {} : { user: user().id }) },
     take: (l, limit) => ({ list: l, more: l.length === limit }),
     none: servers.some((r) => r.recorded) ? empty('terminal', 'Nothing yet', 'A recording shows up here once someone is done on a server.')
       : empty('terminal', 'No server is recorded', all ? html`Whoever runs the agent can switch it on for a server, with <span class="mono">record = true</span> in its settings.` : 'You will see it before you connect, if one ever is.'),

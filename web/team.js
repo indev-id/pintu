@@ -4,10 +4,11 @@ import { menu, dialog, info } from './ui.js';
 import { live, changed } from './live.js';
 import { finder } from './list.js';
 import {
-  user, isAdmin, page, head, bigHead, secHead, empty, table, tabs, adminButton, moreButton, copyLine, kindIcon, kindName, letterPic, iconPic, faces, who, thing, people, minutes, remove,
+  isAdmin, page, head, bigHead, secHead, empty, table, tabs, adminButton, moreButton, copyLine, kindIcon, kindName, letterPic, iconPic, faces, who, thing, people, minutes, remove,
 } from './common.js';
-import { each, tiles, pickList, projectChoice, mailBox, mountMails, nameOf } from './pick.js';
-import { inUse, accessNow, useRow, grantTable, giveAccess } from './access.js';
+import { tokenCards, dropToken } from './assistants.js';
+import { each, tiles, pickList, workspaceChoice, mailBox, mountMails, nameOf } from './pick.js';
+import { inUse, accessNow, useRow, grantTable } from './access.js';
 import { requestList } from './requests.js';
 import { tz, activityFacts, usedChart, topResources } from './metrics.js';
 
@@ -32,24 +33,24 @@ function invited({ invited: list, here }) {
     foot: list.length > 1 ? html`<button type="button" class="btn" data-cp="${list.map((x) => `${x.email}  ${x.link}`).join('\n')}">${ic('copy')}Copy all links</button>` : '',
   });
 }
-/** What new people get in a project, or at least what they see there. */
+/** What new people get in a workspace, or at least what they see there. */
 const startsWith = (p) => {
   const now = p.resources.filter((r) => r.level && !r.gone), list = (now.length ? now : p.resources).slice(0, 6);
-  const what = (r) => (now.length ? `${r.level}, ${r.minutes == null ? 'while in the project' : `for ${minutes(r.minutes)}`}` : kindName(r));
+  const what = (r) => (now.length ? `${r.level}, ${r.minutes == null ? 'while in the workspace' : `for ${minutes(r.minutes)}`}` : kindName(r));
   return html`<div class="gets"><b>${now.length ? 'They get right away' : 'They see these, and ask for what they need'}</b><ul>${list.map((r) => html`<li>${kindIcon(r)}<span>${r.name}</span><small>${what(r)}</small></li>`)}</ul></div>`;
 };
-/** Invite people, as many as you like. `project` is the one they start in. */
-export async function inviteDialog(project = 0) {
-  const projects = await api('/projects');
+/** Invite people, as many as you like. `workspace` is the one they start in. */
+export async function inviteDialog(workspace = 0) {
+  const workspaces = await api('/workspaces');
   const m = dialog({
     title: 'Invite people', sub: 'Each gets a link of their own to choose a password.', pic: iconPic('userPlus', 'h0'), cls: 'asking', act: 'Invite', foot: html`<small data-n></small>`,
     body: html`${field('Email addresses', mailBox(), 'Press Enter after each one, or paste a whole list.')}
       <div class="field"><span class="lbl">What will they do here?</span>${roleTiles('member')}</div>
-      ${projects.length ? field(opt('Starts in a project'), html`<select name="project"><option value="">No project yet</option>${projects.map((p) => projectChoice(p, p.id === project))}</select>`) : ''}<div data-gets></div>`,
+      ${workspaces.length ? field(opt('Starts in a workspace'), html`<select name="workspace"><option value="">No workspace yet</option>${workspaces.map((p) => workspaceChoice(p, p.id === workspace))}</select>`) : ''}<div data-gets></div>`,
     send: async (d) => {
       const emails = box.get();
       if (!emails.length) throw new Error('Enter at least one email address');
-      const r = await post('/invites', { emails, role: d.role, project: d.project ? +d.project : null });
+      const r = await post('/invites', { emails, role: d.role, workspace: d.workspace ? +d.workspace : null });
       return () => invited(r);
     },
   });
@@ -59,11 +60,11 @@ export async function inviteDialog(project = 0) {
     $('[data-n]', m.el).textContent = bad.length ? `${bad[0]} is not an email address` : '';
   });
   const paint = () => {
-    const p = projects.find((x) => x.id === +$('[name=project]', m.el)?.value);
+    const p = workspaces.find((x) => x.id === +$('[name=workspace]', m.el)?.value);
     $('[data-gets]', m.el).innerHTML = String(p?.resources.length ? startsWith(p) : '');
   };
   paint();
-  on(m.el, 'change', '[name=project]', paint);
+  on(m.el, 'change', '[name=workspace]', paint);
 }
 
 // ------------------------------------------------------------------ people and teams
@@ -87,7 +88,7 @@ const editTeam = (t, everyone) => dialog({
   send: async (d) => { await (t ? put(`/teams/${t.id}`, d) : post('/teams', d)); return 'Saved'; },
 });
 
-const openLink = (i) => html`<tr><td><span class="who-c"><span class="avatar sm none">${ic(i.reset ? 'key' : 'mail')}</span><span><b>${i.email}</b><small>${i.reset ? `Can choose a new password until ${dateOnly(i.expires_at)}` : `Invited, until ${dateOnly(i.expires_at)}`}${i.by ? `, by ${i.by}` : ''}${i.project ? `. Starts in ${i.project}` : ''}</small></span></span></td>
+const openLink = (i) => html`<tr><td><span class="who-c"><span class="avatar sm none">${ic(i.reset ? 'key' : 'mail')}</span><span><b>${i.email}</b><small>${i.reset ? `Can choose a new password until ${dateOnly(i.expires_at)}` : `Invited, until ${dateOnly(i.expires_at)}`}${i.by ? `, by ${i.by}` : ''}${i.workspace ? `. Starts in ${i.workspace}` : ''}</small></span></span></td>
   <td>${i.reset ? '' : cap(i.role)}</td><td class="actions" colspan="5"><button type="button" class="btn sm" data-un="${i.id}">Take back</button></td></tr>`;
 const personRow = (u) => html`<tr><td>${who(u)}</td><td>${cap(u.role)}</td><td>${u.in.map((t) => html`<span class="tag h${hue(t.name)}">${t.name}</span> `)}</td><td>${u.two_factor ? 'Yes' : html`<span class="warn">Not yet</span>`}</td>
   <td>${u.grants || ''}</td><td>${ago(u.last_login_at)}</td><td class="actions">${isAdmin() ? moreButton(`data-um="${u.id}"`, u.name) : ''}</td></tr>`;
@@ -142,13 +143,13 @@ export async function viewTeam({ root }) {
 export async function viewPerson({ root, params }) {
   const id = +params.id;
   const load = async () => {
-    const [activity, grants, uses, asks, teams] = await Promise.all([
-      api(`/activity?user=${id}&days=30&${tz()}`), api(`/grants?scope=all&user=${id}`), api(`/access?scope=all&user=${id}`), api(`/requests/history?user=${id}&limit=7`), api('/teams'),
+    const [activity, grants, uses, asks, teams, bots] = await Promise.all([
+      api(`/activity?user=${id}&days=30&${tz()}`), api(`/grants?scope=all&user=${id}`), api(`/access?scope=all&user=${id}`), api(`/requests/history?user=${id}&limit=7`), api('/teams'), isAdmin() ? api(`/tokens?user=${id}`) : { tokens: [] },
     ]);
-    return { activity, grants: grants.filter((g) => g.status === 'active'), now: uses.filter(inUse), old: uses.filter((a) => !inUse(a)), asks: asks.list, teams: teams.filter((t) => t.members.includes(id)) };
+    return { activity, grants: grants.filter((g) => g.status === 'active'), now: uses.filter(inUse), old: uses.filter((a) => !inUse(a)), asks: asks.list, teams: teams.filter((t) => t.members.includes(id)), tokens: bots.tokens };
   };
-  on(root, 'click', '[data-give]', (_, b) => busy(b, () => giveAccess(null, id)));
-  return live(root, load, ({ activity, grants, now, old, asks, teams }) => {
+  on(root, 'click', '[data-drop]', (_, b) => dropToken(b));
+  return live(root, load, ({ activity, grants, now, old, asks, teams, tokens }) => {
     const u = activity.user;
     const chips = html`<span class="chip">${u.removed ? 'Has left' : cap(u.role)}</span>${teams.map((t) => html`<span class="tag h${hue(t.name)}">${t.name}</span>`)}${u.two_factor || u.removed ? '' : html`<span class="chip identified">No authenticator app</span>`}`;
     return page(html`${bigHead(avatar(u.name, u.id, 'lg'), u.name, u.email, chips)}${activityFacts(activity, false)}
@@ -157,7 +158,7 @@ export async function viewPerson({ root, params }) {
       ${now.length ? html`${secHead('In use now')}${accessNow(now)}` : ''}
       ${secHead('Has access to')}${grants.length ? grantTable(grants, 'What', (g) => thing(g.resource)) : html`<p class="muted pad">Nothing right now.</p>`}
       ${secHead('Asked for', '', asks.length ? html`<a class="btn sm" href="/requests/history?user=${id}">Show all</a>` : '')}${asks.length ? requestList(asks.slice(0, 6)) : html`<p class="muted pad">Nothing yet.</p>`}
-      ${old.length ? html`${secHead('Used before')}<div class="ilist">${old.slice(0, 8).map(useRow((a) => a.resource.name))}</div>` : ''}`, [u.name],
-    u.removed || id === user().id ? '' : adminButton('Give access', 'data-give'));
+      ${tokens.length ? html`${secHead('AI assistants', 'They work in the name of this person.')}${tokenCards(tokens)}` : ''}
+      ${old.length ? html`${secHead('Used before')}<div class="ilist">${old.slice(0, 8).map(useRow((a) => a.resource.name))}</div>` : ''}`, [u.name]);
   }, { every: 30000 });
 }

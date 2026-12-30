@@ -23,12 +23,14 @@ pub enum Kind {
     Logs,
     /// Files in S3, or with another provider that speaks like it. People reach it by themselves, with a key of their own.
     S3,
+    /// What runs in a cluster, with kubectl or any other program that takes a kubeconfig.
+    Kubernetes,
     /// Anything else that listens on a port. pintu opens the way, but makes no account.
     Tcp,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Tcp];
+    pub const ALL: [Kind; 9] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Kubernetes, Kind::Tcp];
     /// Others that work like the first one of their kind, and have a name and a logo of their own.
     pub const BRANDS: [&str; 7] = ["mariadb", "valkey", "r2", "b2", "spaces", "minio", "silo"];
     pub fn as_str(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Kind {
             Kind::Redis => "redis",
             Kind::Logs => "logs",
             Kind::S3 => "s3",
+            Kind::Kubernetes => "kubernetes",
             Kind::Tcp => "tcp",
         }
     }
@@ -52,6 +55,7 @@ impl Kind {
             "redis" | "valkey" => Some(Kind::Redis),
             "logs" | "log" | "files" => Some(Kind::Logs),
             "s3" | "r2" | "b2" | "spaces" | "minio" | "silo" => Some(Kind::S3),
+            "kubernetes" | "k8s" | "k3s" => Some(Kind::Kubernetes),
             "tcp" | "port" => Some(Kind::Tcp),
             _ => None,
         }
@@ -65,6 +69,8 @@ impl Kind {
         match self {
             Kind::Postgres | Kind::Mysql | Kind::Mongodb => &["read", "write", "schema"],
             Kind::Redis | Kind::S3 => &["read", "write"],
+            // The roles that every cluster has.
+            Kind::Kubernetes => &["view", "edit", "admin"],
             Kind::Logs => &["read"],
             Kind::Tcp => &["connect"],
             Kind::Ssh => &[],
@@ -77,6 +83,7 @@ impl Kind {
             Kind::Mysql => 3306,
             Kind::Mongodb => 27017,
             Kind::Redis => 6379,
+            Kind::Kubernetes => 6443,
             Kind::Logs | Kind::S3 | Kind::Tcp => 0,
         }
     }
@@ -140,12 +147,13 @@ pub struct Credentials {
     pub username: String,
     #[serde(default)]
     pub password: String,
-    /// For storage this is the bucket.
+    /// For storage this is the bucket, for Kubernetes the namespace to start in.
     #[serde(default)]
     pub database: String,
     /// Storage: the name of the key, which goes with the password. `username` is what the provider calls it in its logs.
     #[serde(default)]
     pub access_key: String,
+    /// Kubernetes: the name in the certificate of the cluster, because people reach it at another address.
     #[serde(default)]
     pub endpoint: String,
     #[serde(default)]
@@ -153,6 +161,7 @@ pub struct Credentials {
     /// Storage: nothing outside of this folder is open.
     #[serde(default)]
     pub folder: String,
+    /// ssh: of the person. Kubernetes: of the authority of the cluster, in base64.
     #[serde(default)]
     pub certificate: String,
     /// The public keys of the server, so ssh knows it reached the right one.

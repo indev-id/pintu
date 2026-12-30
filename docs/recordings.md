@@ -45,8 +45,8 @@ Little, because it is text, and packed. The settings show how much it is right n
 | Copying a file, however large | under 1 KB: only its name is kept |
 | Ten people, two hours a day each, for 90 days | about 200 MB |
 
-One session can't fill the disk either: after the first 4 MB, at most 1 KB a second is kept. Recordings are in `pintu.db`, so they are
-part of your backup.
+One session can't fill the disk either: after the first 4 MB, at most 1 KB a second is kept. Recordings are in `pintu.db`, encrypted like
+everything in it, so they are part of your backup.
 
 ## When something goes wrong
 

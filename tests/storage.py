@@ -2,7 +2,7 @@
 """Keys for S3, R2, B2 and Spaces, against demo/cloud.py, which speaks like all four of them. Needs no Docker.
 MinIO and Silo have tests/minio.py.
 Runs its parts at the same time. For only one of them: tests/storage.py keys"""
-import concurrent.futures, re, sqlite3, traceback
+import concurrent.futures, re, traceback
 from datetime import datetime, timezone
 from lib import *
 sys.path.insert(0, str(ROOT / "demo"))
@@ -198,8 +198,9 @@ def command():
     print("\nWho knows what")
     a = use("backups")
     c = a["credentials"]
-    con = sqlite3.connect(DATA / "pintu.db")
-    everything = "\n".join(con.iterdump()) + json.dumps(anna.get("/audit")[1]) + json.dumps(anna.get("/resources")[1]) + "".join(f.read_text(errors="replace") for f in TMP.glob("*.log"))
+    with Database(DATA) as db:
+        everything = json.dumps([db.execute(f'SELECT * FROM "{t}"') for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")])
+    everything += json.dumps(anna.get("/audit")[1]) + json.dumps(anna.get("/resources")[1]) + "".join(f.read_text(errors="replace") for f in TMP.glob("*.log"))
     ok("the server keeps neither the key nor what made it", all(x not in everything for x in (c["password"], c["access_key"], *SECRET.values())))
     ok("nor does the agent write the key down", all(x not in f.read_text(errors="replace") for f in STATE.rglob("*") if f.is_file() for x in (c["password"], c["access_key"])))
     ok("the audit log says whose key it was", c["username"] in json.dumps(anna.get("/audit")[1]))

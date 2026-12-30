@@ -36,8 +36,8 @@ pub enum On {
     Nothing,
     User(i64),
     Resource(i64),
-    Project(i64),
-    /// This person, in this project.
+    Workspace(i64),
+    /// This person, in this workspace.
     Member(i64, i64),
     Request(i64),
     Grant(i64),
@@ -49,7 +49,7 @@ impl On {
     fn describe(&self, c: &Connection) -> Result<String, AppError> {
         let user = |id: i64| c.query_row("SELECT id,name FROM users WHERE id=?", [id], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })));
         let resource = |id: i64| c.query_row(&format!("SELECT r.id,r.name,r.kind,{BRAND} FROM resources r WHERE r.id=?"), [id], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "brand": r.get::<_, String>(3)? })));
-        let project = |id: i64| c.query_row("SELECT id,name FROM projects WHERE id=?", [id], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })));
+        let workspace = |id: i64| c.query_row("SELECT id,name FROM workspaces WHERE id=?", [id], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? })));
         // Someone's right to something, wherever that is written down.
         let right = |sql: &str, id: i64| -> Result<Value, AppError> {
             let (u, r, level, request): (i64, i64, String, Option<i64>) = c.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
@@ -63,8 +63,8 @@ impl On {
             On::Nothing => return Ok(String::new()),
             On::User(id) => json!({ "user": user(id)? }),
             On::Resource(id) => json!({ "resource": resource(id)? }),
-            On::Project(id) => json!({ "project": project(id)? }),
-            On::Member(p, u) => json!({ "project": project(p)?, "user": user(u)? }),
+            On::Workspace(id) => json!({ "workspace": workspace(id)? }),
+            On::Member(p, u) => json!({ "workspace": workspace(p)?, "user": user(u)? }),
             On::Request(id) => right("SELECT user_id,resource_id,level,id FROM requests WHERE id=?", id)?,
             On::Grant(id) => right("SELECT user_id,resource_id,level,request_id FROM grants WHERE id=?", id)?,
             On::Access(id) => right("SELECT x.user_id,x.resource_id,x.level,g.request_id FROM access x JOIN grants g ON g.id=x.grant_id WHERE x.id=?", id)?,

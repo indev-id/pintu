@@ -1,6 +1,7 @@
 """Six weeks of made-up history, so that the metrics have something to show. Written straight into the database, because
 nobody can ask for something last month. The audit log is left alone: it can't be made up, and that is the point of it."""
-import json, random, sqlite3, time
+import json, random, time
+from lib import Database
 
 MIN, DAY = 60_000, 86_400_000
 REASONS = {
@@ -55,11 +56,15 @@ def moments(rnd, now, days):
                 yield at
 
 
-def write(path, users, resources, rules, levels, teams, admins, days=42):
+def write(folder, users, resources, rules, levels, teams, admins, days=42):
     """users and resources: name -> id. rules: (name, level) -> the rule as pintu keeps it. levels: name -> [level].
     teams: id -> [user id]. admins: [user id]."""
     rnd = random.Random(7)
-    db = sqlite3.connect(path, timeout=20)
+    with Database(folder) as db:
+        fill(db, users, resources, rules, levels, teams, admins, rnd, days)
+
+
+def fill(db, users, resources, rules, levels, teams, admins, rnd, days):
     now = int(time.time() * 1000)
     account = {"web-1": "{level}", "shop-logs": "", "mailbox": ""}
     for at in sorted(moments(rnd, now, days)):
@@ -75,10 +80,10 @@ def write(path, users, resources, rules, levels, teams, admins, days=42):
         luck = rnd.random()
         status = "approved" if not yes or luck < 0.82 else "denied" if luck < 0.91 else "expired" if luck < 0.955 else "cancelled"
         reason = rnd.choice(REASONS[name]).format(n=rnd.randint(3900, 4700))
-        request = db.execute(
+        request = db.add(
             "INSERT INTO requests(user_id,resource_id,level,minutes,reason,status,rule,step,via,created_at,expires_at) VALUES(?,?,?,?,?,?,?,0,?,?,?)",
             (users[who], resources[name], level, minutes, reason, status, json.dumps(rule), rnd.choice(["web", "web", "cli", "cli", "slack"]), at, at + DAY),
-        ).lastrowid
+        )
         t = at
         if status == "denied":
             yes = yes[: rnd.randint(1, len(yes))]
@@ -94,16 +99,16 @@ def write(path, users, resources, rules, levels, teams, admins, days=42):
             continue
         # Now and then someone gives it back early, or an admin takes it away.
         until = t + int(minutes * MIN * (rnd.uniform(0.4, 0.9) if (early := rnd.random() < 0.07) else 1))
-        grant = db.execute(
+        grant = db.add(
             "INSERT INTO grants(user_id,resource_id,level,status,otp,request_id,note,created_at,expires_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (users[who], resources[name], level, "revoked" if early else "expired", rule["otp_use"], request, reason, t, t + minutes * MIN, until)).lastrowid
+            (users[who], resources[name], level, "revoked" if early else "expired", rule["otp_use"], request, reason, t, t + minutes * MIN, until))
         for _ in range(rnd.choice([1, 1, 1, 2, 3])):
             begin = t + int(rnd.random() * (until - t) * 0.6)
             stop = min(until, begin + int((2 + rnd.random() * minutes) * MIN))
             failed = rnd.random() < 0.03
-            access = db.execute(
+            access = db.add(
                 "INSERT INTO access(grant_id,user_id,resource_id,level,status,error,started_at,expires_at,ended_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (grant, users[who], resources[name], level, "failed" if failed else "ended", "The database did not answer" if failed else "", begin, t + minutes * MIN, stop)).lastrowid
+                (grant, users[who], resources[name], level, "failed" if failed else "ended", "The database did not answer" if failed else "", begin, t + minutes * MIN, stop))
             if failed:
                 continue
             db.execute("UPDATE access SET account=? WHERE id=?", (account.get(name, "pintu_{who}_{level}_{access}").format(who=who, level=level, access=access), access))
@@ -113,18 +118,14 @@ def write(path, users, resources, rules, levels, teams, admins, days=42):
     # The kind of thing that is easily forgotten.
     db.execute("INSERT INTO grants(user_id,resource_id,level,status,otp,given_by,note,created_at) VALUES(?,?,'write','active',1,?,'For the move to the new shop',?)",
                (users["eko"], resources["catalog"], users["anna"], now - 63 * DAY))
-    db.commit()
-    db.close()
 
 
-def age(path, late, expired_request, expired_grant):
+def age(folder, late, expired_request, expired_grant):
     """What only time can do: one request waits since this morning, one was never decided, and one access is over. The rest
     waits for a week instead of a day, so that there is time to look at it."""
-    db = sqlite3.connect(path, timeout=20)
     now = int(time.time() * 1000)
-    db.execute("UPDATE requests SET expires_at=? WHERE status='pending'", (now + 7 * DAY,))
-    db.execute("UPDATE requests SET created_at=? WHERE id=?", (now - 9 * 60 * MIN, late))
-    db.execute("UPDATE requests SET expires_at=? WHERE id=?", (now, expired_request))
-    db.execute("UPDATE grants SET expires_at=? WHERE id=?", (now, expired_grant))
-    db.commit()
-    db.close()
+    with Database(folder) as db:
+        db.execute("UPDATE requests SET expires_at=? WHERE status='pending'", (now + 7 * DAY,))
+        db.execute("UPDATE requests SET created_at=? WHERE id=?", (now - 9 * 60 * MIN, late))
+        db.execute("UPDATE requests SET expires_at=? WHERE id=?", (now, expired_request))
+        db.execute("UPDATE grants SET expires_at=? WHERE id=?", (now, expired_grant))

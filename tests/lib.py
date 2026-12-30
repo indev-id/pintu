@@ -68,6 +68,43 @@ def container(name, image, port, *args, env=(), cmd=()):
     return full, here
 
 
+class Database:
+    """The database file is encrypted, so whoever looks into it goes through pintu. Everything counts once it is closed."""
+
+    def __init__(self, folder):
+        self.folder = folder
+
+    def __enter__(self):
+        self.p = subprocess.Popen([BIN, "server", "--data", str(self.folder), "sql"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return self
+
+    def execute(self, sql, values=()):
+        """The rows, each of them a list."""
+        return self.ask(sql, values)["rows"]
+
+    def add(self, sql, values=()):
+        """The number of the new row."""
+        return self.ask(sql, values)["id"]
+
+    def ask(self, sql, values):
+        try:
+            self.p.stdin.write(json.dumps([sql, *values]) + "\n")
+            self.p.stdin.flush()
+            return json.loads(self.p.stdout.readline())
+        except (ValueError, OSError):
+            raise RuntimeError(self.p.communicate()[1].strip()) from None
+
+    def __exit__(self, kind, *_):
+        if kind:
+            self.p.kill()
+            self.p.wait(20)
+            return
+        self.p.stdin.close()
+        err = self.p.stderr.read()
+        if self.p.wait(20):
+            raise RuntimeError(err)
+
+
 def signature(secret, day, region, service, text):
     key = f"AWS4{secret}".encode()
     for part in (day, region, service, "aws4_request"):

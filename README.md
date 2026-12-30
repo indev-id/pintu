@@ -13,7 +13,7 @@
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/contributions-welcome-brightgreen" alt="Contributions welcome"></a>
 </p>
 
-**Access to servers, databases and files that ends by itself.**
+**Access to servers, clusters, databases and files that ends by itself.**
 
 *Pintu* is Indonesian for "door". Someone asks for a database, a server or a bucket of files, the right people say yes, and
 pintu makes an account for just that person and just that time. Afterwards the account is gone.
@@ -34,6 +34,7 @@ pintu makes an account for just that person and just that time. Afterwards the a
 - **Your database passwords stay with you**: an agent next to your databases keeps them. The pintu server never gets them
 - **You can look back**: an audit log that notices when someone changes it, and a history of every command on your
   Linux servers
+- **Encrypted at rest**: the whole database of pintu, not only the secrets in it
 - **Easy to run**: one program for the server, the agent and the command line. No database to run next to it
 
 ## How it works
@@ -63,6 +64,7 @@ ones it made. [What pintu protects against, and what not](SECURITY.md)
 | | What people can ask for | How |
 | --- | --- | --- |
 | <img src="src/server/mail/ssh.png" alt="" width="22" height="22" align="texttop"> **Linux servers** | The users you choose, like `deploy` | A certificate for one user and one time |
+| <img src="src/server/mail/kubernetes.png" alt="" width="22" height="22" align="texttop"> **Kubernetes** | `view`, `edit`, `admin` in the namespaces you choose | A service account that is deleted afterwards |
 | <img src="src/server/mail/postgres.png" alt="" width="22" height="22" align="texttop"> **PostgreSQL** | `read`, `write`, `schema` | A role that is dropped afterwards |
 | <img src="src/server/mail/mysql.png" alt="" width="22" height="22" align="texttop"> **MySQL**<br><img src="src/server/mail/mariadb.png" alt="" width="22" height="22" align="texttop"> **MariaDB** | `read`, `write`, `schema` | A user that is dropped afterwards |
 | <img src="src/server/mail/mongodb.png" alt="" width="22" height="22" align="texttop"> **MongoDB** | `read`, `write`, `schema` | A user that is dropped afterwards |
@@ -143,12 +145,23 @@ pintu code 42 38098631                  # enter the code that an approver told y
 pintu connect orders-db                 # open a database for any program
 pintu connect orders-db -- psql         # or start one with it
 pintu ssh deploy@web-1                  # sign in to a server
+pintu connect shop-cluster -- kubectl get pods
 pintu logs nginx-logs -f                # follow a log
 pintu approve 42                        # say yes to someone else
 ```
 
 The port stays the same each time, so you can save it in your database program and only paste the new password.
 [All about the command line](docs/client.md)
+
+## With an AI assistant
+
+Claude Code, Cursor, VS Code, Codex and Gemini CLI can look things up and ask for access in your name. Under **AI
+assistants**, make a personal token, and paste the line it shows. Then just say what you need:
+
+> I need to look something up in the orders database. Ask for access for one hour.
+
+It never approves anything and never sees a password. You still connect yourself, with your own code.
+[What it can and can't do](docs/mcp.md)
 
 ## Who has to say yes
 
@@ -167,7 +180,10 @@ Nobody approves their own request, and one "no" ends it. [Rules, codes and one-t
 ## Your dashboard
 
 It starts with what is easily forgotten: an agent that is off, a request that waits for hours, or access that nobody uses
-anymore. Members get a simpler page, with what they have and what they can ask for.
+anymore. This is the admin panel, for setting up and looking back.
+
+Asking, approving and giving access is done in the **team view**, a simpler page that everyone has: what they used last, what they have, what they can
+request, and a search (⌘K) that opens it. Admins switch between the two, so nobody gives access by accident while they change a setting.
 
 <p align="center">
   <picture>
@@ -209,12 +225,14 @@ approve don't: a code by Slack or email is all they need. The server only has to
 itself. [Step by step, also https without the internet](docs/install.md#on-a-private-network)
 
 <details>
-<summary><b>Someone's first day, and their last</b></summary>
+<summary><b>Workspaces: a team for each, someone's first day, and their last</b></summary>
 
 <br>
 
-Put what belongs together into a **project**: databases, a server, its logs and the people. Invite someone to it, and they
-start with exactly what you chose. Take them out, and all of it ends. [Projects](docs/projects.md)
+Put what belongs together into a **workspace**: databases, a server, its logs and the people. Make one for testing and one for
+production, or one for each product. Invite someone to it, and they start with exactly what you chose. Take them out, and all of it ends.
+
+Each workspace can have **managers**, who look after its people themselves. [Workspaces](docs/workspaces.md)
 
 </details>
 
@@ -228,7 +246,10 @@ start with exactly what you chose. Take them out, and all of it ends. [Projects]
 | Ask for access and use it | ✓ | ✓ | ✓ |
 | Say yes, where a rule names them | ✓ | ✓ | ✓ |
 | See all requests, recordings and the audit log | | ✓ | ✓ |
-| Give access, and change rules, people, projects and settings | | | ✓ |
+| Give access, and change rules, people, workspaces and settings | | | ✓ |
+
+A **manager** of a workspace also brings people into it, takes them out, and gives them access where the rule accepts their yes.
+[What managers can and can't do](docs/workspaces.md#who-looks-after-it)
 
 </details>
 
@@ -257,7 +278,7 @@ With Docker: `docker compose exec pintu pintu server reset-password you@example.
 sudo pintu server backup /root/pintu-backup.db
 ```
 
-Keep `pintu.key` too, in another place. To upgrade, run the install command again, first for the server and then for the
+The backup is encrypted. Keep `pintu.key` too, in another place: without it, nobody can open the backup. To upgrade, run the install command again, first for the server and then for the
 agents. [More about running it](docs/install.md#backup)
 
 </details>
@@ -273,22 +294,23 @@ For some jobs, another tool fits better:
 
 | You need | Use |
 | --- | --- |
-| Kubernetes, Windows servers, or sign-in with your company's accounts | [Teleport](https://github.com/gravitational/teleport) |
+| Windows servers, or sign-in with your company's accounts | [Teleport](https://github.com/gravitational/teleport) |
 | To watch sessions while they are going on | [Warpgate](https://github.com/warp-tech/warpgate) |
 | Temporary passwords for programs | [OpenBao](https://github.com/openbao/openbao) or [Vault](https://developer.hashicorp.com/vault) |
 
 pintu is at 0.x and young. It is [tested against real databases and servers](CONTRIBUTING.md), but nobody outside has
 audited its security yet, and the program for Windows is built but not tried out. The keys for files were tested against
-programs that stand in for the four providers, not yet with real accounts there. So start with something less important,
+programs that stand in for the four providers, not yet with real accounts there, and Kubernetes only on k3s. So start with something less important,
 and read [what it protects against, and what not](SECURITY.md).
 
 ## Read more
 
 [Install and run it](docs/install.md) ·
-[Servers, databases, files and logs](docs/agent.md) ·
+[Servers, clusters, databases, files and logs](docs/agent.md) ·
 [Rules and codes](docs/approvals.md) ·
-[Projects](docs/projects.md) ·
+[Workspaces](docs/workspaces.md) ·
 [Command line](docs/client.md) ·
+[AI assistants](docs/mcp.md) ·
 [Slack, email and webhooks](docs/messages.md) ·
 [Recordings](docs/recordings.md) ·
 [Metrics and history](docs/metrics.md) ·

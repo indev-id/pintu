@@ -1,70 +1,101 @@
-// pintu: the start page. Members see what they have and what they can ask for, admins also how it goes.
-import { html, on, api, dt, ic, busy } from './lib.js';
-import { menu } from './ui.js';
+// pintu: the start page. The team view shows what someone has and can ask for, the admin panel how it goes.
+import { html, on, api, ago, ic, busy } from './lib.js';
+import { slides } from './ui.js';
 import { live } from './live.js';
 import { finder } from './list.js';
-import { user, isAdmin, firstName, page, head, secHead, empty, moreButton, kindIcon, kindName, levelTag, left, soonOver, plural, people } from './common.js';
-import { byProvider, byProject } from './pick.js';
-import { requestList } from './requests.js';
-import { connectHelp, giveBack, firstSteps } from './connect.js';
-import { accessNow } from './access.js';
+import { user, isAdmin, mayGive, space, showSpace, inSpace, stageTag, firstName, page, head, secHead, empty, kindIcon, kindName, levelTag, left, people, tabs } from './common.js';
+import { byProvider, byResource } from './pick.js';
+import { requestList, askFor } from './requests.js';
+import { firstSteps } from './connect.js';
+import { giveAccess } from './access.js';
 import { resourceCards, cardButtons } from './resources.js';
 import { tz, facts, fact, endings, askedFact, waitFact, notices, askedChart, topResources } from './metrics.js';
 
-const mine = async () => {
-  const [grants, now, todo, asked, steps, resources] = await Promise.all([api('/grants'), api('/access?scope=mine'), api('/requests?scope=todo'), api('/requests?scope=mine'), api('/progress'), api('/resources')]);
-  return { grants: grants.filter((g) => g.status === 'active'), now, todo, waiting: asked.filter((r) => r.status === 'pending'), steps, resources };
-};
-const connecting = (root, get) => on(root, 'click', '[data-connect]', (_, b) => connectHelp(get().grants.find((g) => g.id === +b.dataset.connect)));
-const waitsForYou = (list) => (list.length ? html`${secHead('Waiting for you', 'Someone needs your yes or no.')}${requestList(list)}` : '');
-const inUseNow = (list) => (list.length ? html`${secHead('In use now', 'Each has an account of its own that is removed afterwards.')}${accessNow(list)}` : '');
-
-// ------------------------------------------------------------------ admins and auditors
-const grantRow = (g) => html`<div class="irow res">${kindIcon(g.resource)}<div><h3><a href="/resources/${g.resource.id}">${g.resource.name}</a> ${levelTag(g.level)}</h3>
-    <div class="meta"><span>${kindName(g.resource)}</span><span class="${soonOver(g.expires_at) ? 'warn' : ''}">${left(g.expires_at)}</span>${g.otp ? html`<span>Asks for a code</span>` : ''}${g.online ? '' : html`<span class="warn">Agent not connected</span>`}</div></div>
-  <div class="right"><div class="row"><button type="button" class="btn primary" data-connect="${g.id}">Connect</button>${moreButton(`data-more="${g.id}"`, g.resource.name)}</div></div></div>`;
+// ------------------------------------------------------------------ the admin panel
+const teamView = (label, cls = 'btn') => html`<button type="button" class="${cls}" data-look="team" data-to="/#requests">${label}</button>`;
 const numbers = (todo, m) => facts([
-  fact('Waiting for you', todo.length, m.now.pending ? `${plural(m.now.pending, 'request')} open in all` : 'No request is open', '/requests#todo'),
+  fact('Open requests', m.now.pending, todo.length ? `${todo.length} of them for you` : 'None for you', '/requests?status=pending'),
   fact('In use now', m.now.in_use, m.now.in_use ? `By ${people(m.now.people)}` : 'No account anywhere', '/access'),
   fact('Access given', m.now.grants, endings(m), '/access#has'), askedFact(m), waitFact(m),
 ]);
 const needsLook = (list) => (list.length ? html`${secHead('Needs a look', '', list.length > 3 ? html`<a class="btn sm" href="/metrics">Show all ${list.length}</a>` : '')}${notices(list.slice(0, 3))}` : '');
-const yours = ({ grants, resources }) => {
-  if (grants.length) return html`<div class="ilist">${grants.map(grantRow)}</div>`;
-  if (!resources.length && isAdmin()) return empty('server', 'Start with an agent', 'It sits next to your servers and databases, and tells pintu what people can ask for.', html`<a class="btn primary" href="/agents/new">Add an agent</a>`);
-  return html`<p class="muted pad">None right now. <a class="link" href="/resources">See what there is</a></p>`;
-};
+/** Whoever sets things up decides somewhere else, so nobody gets access by a slip in here. */
+const forYou = (n) => (n ? html`<div class="note lead look">${ic('inbox')}<span><b>${n === 1 ? 'One request waits' : `${n} requests wait`} for your yes or no.</b> You decide in the team view.</span>${teamView('Decide', 'btn sm primary')}</div>` : '');
 export async function viewHome({ root }) {
-  const load = async () => { const [d, metrics] = await Promise.all([mine(), api(`/metrics?days=14&${tz()}`)]); return { ...d, metrics }; };
-  connecting(root, () => stop.data());
-  on(root, 'click', '[data-more]', (_, b) => menu(b, [{ label: 'Give it back', icon: 'x', danger: true, act: () => giveBack(b.dataset.more) }]));
-  const stop = await live(root, load, (d) => {
-    const { metrics: m, grants, todo, now, waiting } = d, any = d.resources.length > 0;
-    return page(html`${head(`Hello, ${firstName(user())}`, grants.length ? `You have access to ${plural(grants.length, 'thing')}.` : 'What you can use, and what waits for you.')}
-      ${any ? html`${numbers(todo, m)}${firstSteps(d.steps, true)}` : ''}${needsLook(m.attention)}${waitsForYou(todo)}
-      ${any ? html`<div class="cols even"><section>${secHead('Requests', 'Last 14 days.', html`<a class="btn sm" href="/metrics">Metrics</a>`)}${askedChart(m)}</section><section>${secHead('Most used')}${topResources(m.resources.slice(0, 5))}</section></div>` : ''}
-      ${secHead('Your access')}${yours(d)}${inUseNow(now)}${waiting.length ? html`${secHead('You asked for')}${requestList(waiting)}` : ''}`);
+  const load = async () => {
+    const [todo, resources, metrics] = await Promise.all([api('/requests?scope=todo'), api('/resources'), api(`/metrics?days=14&${tz()}`)]);
+    return { todo, resources, metrics };
+  };
+  return live(root, load, ({ todo, resources, metrics: m }) => {
+    if (!resources.length) return page(html`${head(`Hello, ${firstName(user())}`, 'This is the admin panel, where you set up pintu and look after it.')}${isAdmin() ? empty('server', 'Start with an agent', 'It sits next to your servers and databases, and tells pintu what people can ask for.', html`<a class="btn primary" href="/agents/new">Add an agent</a>`) : empty('server', 'Nothing here yet', 'An admin still has to add an agent.')}`);
+    return page(html`${head(`Hello, ${firstName(user())}`, html`How pintu is doing. To ask for something, give access or connect, ${teamView('go to the team view', 'linkish')}.`)}
+      ${forYou(todo.length)}${numbers(todo, m)}${needsLook(m.attention)}
+      <div class="cols even"><section>${secHead('Requests', 'Last 14 days.', html`<a class="btn sm" href="/metrics">Metrics</a>`)}${askedChart(m)}</section><section>${secHead('Most used')}${topResources(m.resources.slice(0, 5))}</section></div>`);
   }, { every: 30000 });
-  return stop;
 }
 
-// ------------------------------------------------------------------ members
-const have = (g) => html`<article class="card have"><header>${kindIcon(g.resource)}<div><h3>${g.resource.name}</h3><p>${kindName(g.resource)}</p></div>${levelTag(g.level)}</header>
-  <p class="until ${soonOver(g.expires_at) ? 'warn' : ''}">${ic('clock')}${g.expires_at ? html`${left(g.expires_at)}<small>until ${dt(g.expires_at)}</small>` : 'No end'}</p>${g.online ? '' : html`<p class="txt warn">The agent is not connected, so it can't be opened now.</p>`}
-  <footer><button type="button" class="btn sm ghost" data-back="${g.id}">Give back</button><span class="spacer"></span><button type="button" class="btn sm primary" data-connect="${g.id}">${ic('plug')}Connect</button></footer></article>`;
-/** What they can use now, and everything they can ask for. */
+// ------------------------------------------------------------------ the team view
+/** What they opened last. What is still open comes first, and one click opens the rest again. */
+const quick = (r, level, line, button) => html`<article class="card quick"><header>${kindIcon(r)}<div><h3>${r.name}</h3><p>${kindName(r)}</p></div>${levelTag(level)}</header>${line}<footer class="acts">${button}</footer></article>`;
+const using = (a) => quick(a.resource, a.level, html`<p class="line good">${ic('plug')}<span>In use now</span><small>${left(a.expires_at)}</small></p>`, html`<button type="button" class="btn" data-end="${a.id}">End</button>`);
+const can = (r, level) => r.grants.some((g) => g.level === level);
+const used = (r, { level, started_at }) => quick(r, level, html`<p class="line">${ic('clock')}<span>${ago(started_at)}</span></p>`,
+  can(r, level) ? html`<button type="button" class="btn primary" data-use="${r.id}" data-level="${level}">${ic('plug')}Connect</button>` : html`<button type="button" class="btn" data-again="${r.id}" data-level="${level}">Request again</button>`);
+const RECENT = 20;
+function recentUse({ now, recent, resources }) {
+  // An account that is being removed is over for this person. If that takes long, it is the admins who hear about it.
+  const active = now.filter((a) => a.status !== 'ending'), same = (a) => (b) => a.resource.id === b.resource.id && a.level === b.level;
+  const before = recent.filter((a) => !active.some(same(a))).map((a) => [resources.find((r) => r.id === a.resource.id), a]).filter(([r, a]) => r && (can(r, a.level) || (r.ask && r.levels.some((l) => l.name === a.level))));
+  return slides('recent', 'Recent use', [...active.map(using), ...before.map(([r, a]) => used(r, a))].slice(0, Math.max(RECENT, active.length)));
+}
+
+const group = (title, list, sub = '') => (list.length ? html`<div class="dgrp"><h2>${title}</h2>${sub ? html`<span>${sub}</span>` : ''}<small>${list.length}</small></div>${requestList(list)}` : '');
+/** What needs their yes, what they wait for, and what is over. */
+const asked = (todo) => (list) => {
+  const mine = list.filter((q) => !todo.includes(q)), open = mine.filter((q) => q.status === 'pending');
+  return html`${group('Waiting for you', list.filter((q) => todo.includes(q)), 'Someone needs your yes or no.')}${group('Waiting for an answer', open, 'Got a code from someone? Open the request and enter it.')}
+    ${group('Earlier', mine.filter((q) => q.status !== 'pending'))}<div class="more-row"><span></span><a class="btn" href="/requests/history">Search all earlier requests</a><span></span></div>`;
+};
+
+/** Who is here, in which workspace, and what they can do for others. */
+function hello() {
+  const w = space(), give = mayGive() ? html`<button type="button" class="btn" data-give>${ic('key')}Give access</button>` : '';
+  if (!w) return html`<header class="ph top-h"><div><h1>Hello, ${firstName(user())}</h1><p>Connect to what you have, or request something new.</p></div><div class="end">${give}</div></header>`;
+  return html`<header class="ph top-h"><div><h1>${w.name} ${stageTag(w)}</h1><p>Only what is in this workspace. <button type="button" class="linkish" data-space="0">Show everything</button></p></div>
+    <div class="end"><a class="btn" href="/workspaces/${w.id}">${ic('users')}${w.manage ? 'Manage people' : 'People'}</a>${give}</div></header>`;
+}
+/** Someone who looks at one workspace still hears about a request from another one. */
+const elsewhere = (n) => (n ? html`<div class="note lead look">${ic('inbox')}<span><b>${n === 1 ? 'One more request waits' : `${n} more requests wait`} for you</b> outside of this workspace.</span><button type="button" class="btn sm" data-space="0">Show everything</button></div>` : '');
+
+/** What they used last, and then everything once: what they have, what they can ask for, and their requests. */
 export async function viewMine({ root }) {
-  connecting(root, () => stop.data());
-  on(root, 'click', '[data-back]', (_, b) => busy(b, () => giveBack(b.dataset.back)));
-  cardButtons(root, (id) => stop.data().resources.find((r) => r.id === id));
-  const find = finder(root, {
-    word: ['thing', 'things'], search: 'Search by name, kind or project', text: (r) => `${r.name} ${kindName(r)} ${r.note} ${r.projects.map((p) => p.name).join(' ')}`,
-    filters: [byProvider((r) => r), byProject((r) => r.projects)], none: empty('database', 'Nothing to ask for yet', 'Whoever runs pintu still has to add you to a project, or add a server or database.'),
-  });
-  const stop = await live(root, mine, ({ grants, now, todo, waiting, steps, resources }) => page(html`${head(`Hello, ${firstName(user())}`, 'Open what you have, or ask for something new.')}
-    ${resources.length ? firstSteps(steps) : ''}${waitsForYou(todo)}
-    ${grants.length ? html`${secHead('You have access to')}<div class="cards">${grants.map(have)}</div>` : ''}${inUseNow(now)}
-    ${waiting.length ? html`${secHead('You asked for', 'Got a code from someone? Open the request and enter it.')}${requestList(waiting)}` : ''}
-    ${secHead('Ask for access', resources.length ? 'Choose what you need. You see who decides before you ask.' : '')}${find(resources, resourceCards)}`), { every: 30000 });
+  const load = async () => {
+    const [now, recent, todo, mine, steps, all] = await Promise.all(['/access?scope=mine', '/access?scope=recent', '/requests?scope=todo', '/requests?scope=mine', '/progress', '/resources'].map((p) => api(p)));
+    const resources = all.filter((r) => !r.gone && inSpace(r)), ids = new Set(resources.map((r) => r.id)), here = (x) => !space() || ids.has(x.resource.id);
+    const waits = todo.filter(here), asked = mine.filter((q) => here(q) && !todo.some((t) => t.id === q.id));
+    return { now: now.filter(here), recent: recent.filter(here), todo: waits, others: todo.length - waits.length, mine: asked, waiting: mine.filter((q) => q.mine && q.status === 'pending'), steps, have: resources.filter((r) => r.grants.length), more: resources.filter((r) => !r.grants.length && r.ask), resources };
+  };
+  const thing = (id) => stop.data().resources.find((r) => r.id === +id);
+  cardButtons(root, thing);
+  on(root, 'click', '[data-give]', (_, b) => busy(b, () => giveAccess()));
+  on(root, 'click', '[data-space]', (_, b) => showSpace(+b.dataset.space));
+  on(root, 'click', '[data-again]', (_, b) => busy(b, () => askFor(thing(b.dataset.again), b.dataset.level)));
+  const tab = tabs(root, { have: 'access', more: 'request', asked: 'requests' });
+  const things = finder(root, { word: ['thing', 'things'], text: (r) => r.name, filters: [byProvider((r) => r)] });
+  const requests = finder(root, { key: 'asked-', word: ['request', 'requests'], text: (q) => q.reason, filters: [byResource((q) => q.resource)] });
+  const NONE = {
+    have: empty('key', space() ? 'You have no access here yet' : 'You have no access yet', 'Request what you need. It shows up here once someone approves it.', html`<button type="button" class="btn primary" data-tab="more">See what you can request</button>`),
+    more: empty('database', 'Nothing more to request', 'Whoever runs pintu can add you to a workspace, or add a server or database.'),
+    asked: empty('inbox', 'No requests yet', 'What you ask for shows up here, and what someone needs your approval for.'),
+  };
+  const start = (d) => tab.first(d.todo.length ? 'asked' : d.have.length ? 'have' : 'more');
+  let started = false;
+  const stop = await live(root, load, (d) => {
+    if (!started) { start(d); started = true; }
+    const at = tab.at();
+    const lead = tab.draw([['have', 'You have access', d.have.length], ['more', 'You can request', d.more.length], ['asked', 'Requests', d.todo.length || d.mine.filter((q) => q.status === 'pending').length, d.todo.length ? 'badge' : '']]);
+    const list = at === 'asked' ? requests([...d.todo, ...d.mine], asked(d.todo), { lead, blank: NONE.asked }) : things(d[at], (l) => resourceCards(l, d.waiting), { lead, blank: NONE[at] });
+    return page(html`${hello()}${elsewhere(d.others)}${d.resources.length ? firstSteps(d.steps) : ''}${recentUse(d)}${list}`);
+  }, { every: 30000 });
   return stop;
 }

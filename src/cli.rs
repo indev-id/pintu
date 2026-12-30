@@ -8,6 +8,7 @@ use pintu_core::proto::LogOptions;
 use pintu_core::{fmt_minutes, now_ms, parse_minutes};
 use serde_json::{json, Value};
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
@@ -495,6 +496,7 @@ fn address(kind: &str, port: u16, user: &str, pass: &str, db: &str) -> String {
         "mysql" => format!("mysql://{at}/{db}"),
         "mongodb" => format!("mongodb://{at}/{db}?authSource={db}&directConnection=true"),
         "redis" => format!("redis://{at}"),
+        "kubernetes" => format!("https://127.0.0.1:{port}"),
         _ => format!("127.0.0.1:{port}"),
     }
 }
@@ -562,6 +564,49 @@ async fn storage(c: Client, (g, level, name, kind): (i64, String, String, String
     r
 }
 
+/// What kubectl and other programs need to know about a cluster. A string of JSON is one of YAML too.
+fn kubeconfig(server: &str, name: &str, cr: &Value) -> String {
+    let q = |s: &str| json!(s).to_string();
+    let authority = match text(cr, "certificate") {
+        "" => String::new(),
+        c => format!("    certificate-authority-data: {}\n", q(c)),
+    };
+    let start = match text(cr, "database") {
+        "" => String::new(),
+        n => format!("    namespace: {}\n", q(n)),
+    };
+    let (name, user) = (q(name), q(text(cr, "username")));
+    format!(
+        "# Made by pintu for one access. It stops working when that is over.\napiVersion: v1\nkind: Config\ncurrent-context: {name}\nclusters:\n- name: {name}\n  cluster:\n    server: {}\n    tls-server-name: {}\n{authority}contexts:\n- name: {name}\n  context:\n    cluster: {name}\n    user: {user}\n{start}users:\n- name: {user}\n  user:\n    token: {}\n",
+        q(server),
+        q(text(cr, "endpoint")),
+        q(text(cr, "password"))
+    )
+}
+
+/// The kubeconfig in a file of its own, which goes away with the access. The one that people have already isn't touched.
+struct Kubefile {
+    path: PathBuf,
+    text: String,
+}
+impl Kubefile {
+    fn write(name: &str, text: String) -> Result<Kubefile> {
+        // The same place every time, so a program that was told about it once finds the next one too.
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
+        let path = pintu_client::config::dir().join("kube").join(format!("{safe}.yaml"));
+        pintu_client::config::write_private(&path, text.as_bytes())?;
+        Ok(Kubefile { path, text })
+    }
+}
+impl Drop for Kubefile {
+    fn drop(&mut self) {
+        // Another terminal may have opened the same cluster since then.
+        if std::fs::read_to_string(&self.path).is_ok_and(|t| t == self.text) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_json: bool, run: Vec<String>) -> Result<i32> {
     let c = Client::saved()?;
     let (g, level, name, kind) = grant(&c, &resource, level.as_deref(), None).await?;
@@ -578,6 +623,14 @@ async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_
     let cr = &a["credentials"];
     let (user, pass, db) = (text(cr, "username"), text(cr, "password"), text(cr, "database"));
     let url = address(&kind, port, user, pass, db);
+    let kube = if kind == "kubernetes" { Some(Kubefile::write(&name, kubeconfig(&url, &name, cr))) } else { None };
+    let kube = match kube.transpose() {
+        Ok(k) => k,
+        Err(e) => {
+            finish(&c, id).await;
+            return Err(e);
+        }
+    };
     let end = a["expires_at"].as_i64().unwrap_or(0);
     let stopped = crate::stopped(run.is_empty());
     let work = async {
@@ -595,9 +648,19 @@ async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_
             if kind == "postgres" {
                 cmd.env("PGHOST", "127.0.0.1").env("PGPORT", port.to_string()).env("PGUSER", user).env("PGPASSWORD", pass).env("PGDATABASE", db);
             }
+            if let Some(k) = &kube {
+                cmd.env("KUBECONFIG", &k.path);
+            }
             return Ok(code(cmd.status().await.with_context(|| format!("can't start {}", run[0]))?));
         }
-        if as_json {
+        if let (Some(k), true) = (&kube, as_json) {
+            tell!("{}", json!({ "access": id, "resource": name, "kind": kind, "level": level, "kubeconfig": k.path, "url": url, "username": user, "namespace": db, "expires_at": end }));
+        } else if let Some(k) = &kube {
+            tell!("{name} is open on this computer, {level}, {}.\n", until(&a["expires_at"]));
+            tell!("In another terminal:\n\n  {}\n  kubectl get pods\n", if cfg!(windows) { format!("$env:KUBECONFIG = \"{}\"", k.path.display()) } else { format!("export KUBECONFIG=\"{}\"", k.path.display()) });
+            tell!("Lens, k9s and others take the same file. Your own kubeconfig stays as it is.");
+            tell!("\nLeave this open while you work. Ctrl-C ends the access.\nTo run one command with it: pintu connect {name} -- kubectl get pods");
+        } else if as_json {
             tell!("{}", json!({ "access": id, "resource": name, "kind": kind, "level": level, "host": "127.0.0.1", "port": port, "username": user, "password": pass, "database": db, "url": url, "expires_at": end }));
         } else {
             tell!("{name} is open on this computer, {level}, {}.\n", until(&a["expires_at"]));

@@ -1,4 +1,5 @@
 // pintu: tiny helpers. No framework, no build step.
+import { faceOf, faceSvg } from './faces.js';
 import { LOGO } from './brand.js';
 
 // ---------------------------------------------------------------- html
@@ -79,7 +80,7 @@ const countDown = () => $$('[data-next]').forEach((n) => {
 });
 setInterval(countDown, 1000);
 const DOING = [[/^POST \/requests/, 'approve this request'], [/^POST \/grants/, 'give someone access'], [/^POST \/access/, 'open this access'], [/^POST \/agents/, 'add an agent'], [/^DELETE \/agents/, 'remove this agent'], [/ \/rules/, 'change the approval rules'],
-  [/^POST \/projects$/, 'make a project'], [/^DELETE \/projects\/\d+$/, 'remove this project'], [/ \/projects\/\d+\/members/, 'change who is in this project'], [/ \/projects/, 'change this project'], [/ \/teams/, 'change the teams'], [/^POST \/invites/, 'invite someone'],
+  [/^POST \/workspaces$/, 'make a workspace'], [/^DELETE \/workspaces\/\d+$/, 'remove this workspace'], [/ \/workspaces\/\d+\/members/, 'change who is in this workspace'], [/ \/workspaces/, 'change this workspace'], [/ \/teams/, 'change the teams'], [/^POST \/invites/, 'invite someone'],
   [/ \/users\/\d+\/reset/, 'reset this sign-in'], [/^DELETE \/users/, 'remove this person'], [/ \/users/, 'change this role'], [/ \/settings/, 'change the settings'], [/^DELETE \/resources/, 'remove this resource'], [/ \/resources/, 'change who can have this'], [/ \/auth\/2fa/, 'move your authenticator app']];
 /** Asks for a code and sends the same thing again with it. Stays open until the code is right. */
 function askOtp(what, send) {
@@ -228,8 +229,8 @@ export const dateOnly = (ts) => ts ? fullDay(ts) : '—';
 // ---------------------------------------------------------------- color and dates
 /** A steady color slot (0 to 7) for a person, team or tag: the same one gets the same color everywhere. */
 export const hue = (x) => (typeof x === 'number' ? x : [...String(x)].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7)) % 8;
-export const initials = (name) => name.split(/\s+/).filter(Boolean).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
-export const avatar = (name, id, cls = '') => html`<span class="avatar a${hue(id)} ${cls}" title="${name}" aria-hidden="true">${initials(name)}</span>`;
+/** Someone's face. `id` is their number, or the address of someone who is only invited. */
+export const avatar = (name, id, cls = '') => html`<span class="avatar ${cls}" title="${name}" aria-hidden="true">${raw(faceSvg(faceOf(id)))}</span>`;
 
 const midnight = (ts) => new Date(ts).setHours(0, 0, 0, 0);
 export const dayStart = (daysAgo = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - daysAgo); return d.getTime(); };
@@ -293,6 +294,7 @@ const P = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   folder: '<path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.500h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
   userPlus: '<circle cx="10" cy="8" r="4"/><path d="M2.500 20.500a7.500 7.500 0 0 1 15 0M19 8v6M16 11h6"/>',
+  bot: '<rect x="4" y="8" width="16" height="11.500" rx="3"/><path d="M12 8V4.500M9 13v1.500M15 13v1.500M1.500 12.500v2.500M22.500 12.500v2.500"/><circle cx="12" cy="3.500" r="1"/>',
   phone: '<rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/>',
   plug: '<path d="M9 3v5M15 3v5M6.500 8h11v3a5.500 5.500 0 0 1-11 0zM12 16.500V21"/>',
 };

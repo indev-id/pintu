@@ -1,14 +1,14 @@
 //! Asking for access, and saying yes or no.
 
 use super::audit::{self, On, Who};
-use super::auth::{Role, User};
+use super::auth::{Role, User, Via};
 use super::db::{Js, Where};
 use super::error::{ApiResult, AppError};
 use super::grants::{self, lasts, plain_note, Scope, PAST};
 use super::notify::{self, About, Message};
 use super::resources::{self, BRAND};
 use super::rules::{People, Progress, Rule, Step};
-use super::{crypto, App, AppState};
+use super::{crypto, workspaces, App, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
@@ -26,6 +26,8 @@ const CODE_TRIES: i64 = 5;
 struct Req {
     id: i64,
     user: i64,
+    /// Someone else who wants them to have it.
+    by: Option<i64>,
     resource: i64,
     level: String,
     minutes: Option<i64>,
@@ -48,6 +50,7 @@ fn load(c: &Connection, id: i64) -> ApiResult<Req> {
         Ok(Req {
             id: r.get("id")?,
             user: r.get("user_id")?,
+            by: r.get("asked_by")?,
             resource: r.get("resource_id")?,
             level: r.get("level")?,
             minutes: r.get("minutes")?,
@@ -124,7 +127,10 @@ fn advance(c: &Connection, app: &App, r: &Req, people: &People, out: &mut Vec<Me
         let mut facts = grants::facts(&r.level, r.minutes);
         facts.extend([("Reason", if r.reason.is_empty() { "None given".into() } else { r.reason.clone() }), ("Request", r.id.to_string())]);
         let about = About { who: (r.user, name.into(), email.into()), resource: r.resource_name.clone(), brand: r.brand.clone(), facts };
-        let mut m = Message::to(id, format!("{name} asks for {} on {}", r.level, r.resource_name), format!("{name} ({email}) asks for {}.\nReason: {reason}\nRequest {}", r.what(), r.id), r.link()).about(about);
+        let by = r.by.and_then(|b| people.all.get(&b)).map(|b| b.name.as_str());
+        let asks = by.map(|b| format!("{b} asks for {name}:")).unwrap_or_else(|| format!("{name} asks for"));
+        let who = by.map(|b| format!("{b} wants {name} ({email}) to have")).unwrap_or_else(|| format!("{name} ({email}) asks for"));
+        let mut m = Message::to(id, format!("{asks} {} on {}", r.level, r.resource_name), format!("{who} {}.\nReason: {reason}\nRequest {}", r.what(), r.id), r.link()).about(about);
         if codes {
             let left = (r.expires_at - now_ms()) / 60_000;
             m = m.code(notify::Code {
@@ -140,7 +146,7 @@ fn advance(c: &Connection, app: &App, r: &Req, people: &People, out: &mut Vec<Me
     Ok(false)
 }
 
-/// After people, teams, projects or resources changed: end the requests that make no sense anymore, and ask whoever can
+/// After people, teams, workspaces or resources changed: end the requests that make no sense anymore, and ask whoever can
 /// decide now. So nobody waits for someone who left, and nobody gets in through a request from before they lost the right.
 pub fn tidy(c: &Connection, app: &App, by: &Who) -> ApiResult<Vec<Message>> {
     let (people, mut out) = (People::load(c)?, vec![]);
@@ -183,7 +189,6 @@ pub struct New {
     /// None: without an end.
     pub minutes: Option<i64>,
     pub reason: String,
-    pub via: &'static str,
 }
 
 /// Returns its number, and whether it was approved right away because nobody has to decide.
@@ -196,7 +201,7 @@ pub async fn ask(app: &AppState, u: &User, n: New) -> ApiResult<(i64, bool)> {
         .db
         .write(move |c| {
             let mut out = vec![];
-            let (id, done) = submit(c, &a, &u, n, &mut out)?;
+            let (id, done) = submit(c, &a, &u, None, n, &mut out)?;
             Ok((id, done, out))
         })
         .await?;
@@ -205,11 +210,35 @@ pub async fn ask(app: &AppState, u: &User, n: New) -> ApiResult<(i64, bool)> {
     Ok((id, done))
 }
 
-fn submit(c: &Connection, app: &App, u: &User, n: New, out: &mut Vec<Message>) -> ApiResult<(i64, bool)> {
+/// May this person give access to someone? Admins may, and managers may in a workspace that has both of them and the thing.
+pub fn may_give(u: &User, to: i64, it: &resources::Item, people: &People) -> ApiResult<()> {
+    if !people.all.contains_key(&to) {
+        return Err(AppError::bad("This person has left"));
+    }
+    if u.role == Role::Admin || workspaces::looks_after(u, people, to, it.id) { Ok(()) } else { Err(AppError::no("Only admins can give this, and managers of a workspace that both are in")) }
+}
+/// Why the yes of `by` alone isn't enough for `to`, or nothing when it is.
+pub fn enough(rule: &Rule, people: &People, to: i64, by: i64) -> Option<&'static str> {
+    let asked = Progress::new(&rule.steps, people, to, &[]);
+    let step = asked.current()?;
+    match asked.refuse(by) {
+        Some(why) => Some(why),
+        None => Progress::new(&rule.steps, people, to, &[(step, by)]).current().map(|_| "Others have to say yes too"),
+    }
+}
+
+/// `whom` is someone else who should have it. Then the one who asks for them already says yes, as far as the rule wants theirs.
+pub fn submit(c: &Connection, app: &App, u: &User, whom: Option<i64>, n: New, out: &mut Vec<Message>) -> ApiResult<(i64, bool)> {
     let people = People::load(c)?;
     let it = resources::find(c, &n.resource)?;
-    if !it.may_ask(u.id, &people) {
-        return Err(AppError::bad(if it.known(c, u.id, &people)? { "This is not for you to ask for. An admin can give you more access to it" } else { "There is nothing with that name here" }));
+    let user = whom.unwrap_or(u.id);
+    let person = people.all.get(&user).ok_or_else(|| AppError::bad("This person has left"))?;
+    if !it.may_ask(user, &people) {
+        return Err(AppError::bad(match whom {
+            Some(_) => format!("Others have to say yes to this too, and {} may not ask for it yet. Add them to a workspace that has it first", person.name),
+            None if it.known(c, user, &people)? => "This is not for you to ask for. An admin can give you more access to it".into(),
+            None => "There is nothing with that name here".into(),
+        }));
     }
     let level = n.level.trim().to_string();
     it.offers(&level)?;
@@ -218,29 +247,37 @@ fn submit(c: &Connection, app: &App, u: &User, n: New, out: &mut Vec<Message>) -
         return Err(AppError::bad("Say why you need it in up to 500 characters"));
     }
     let rule = resources::rule_of(c, &it, &level)?;
-    match n.minutes {
-        Some(m) if !(5..=rule.max_minutes).contains(&m) => return Err(AppError::bad(format!("Choose between 5 minutes and {}", fmt_minutes(rule.max_minutes)))),
-        None if !rule.permanent => return Err(AppError::bad(format!("Access here always ends. Ask for up to {}", fmt_minutes(rule.max_minutes)))),
-        _ => {}
+    if whom.is_none() || u.role != Role::Admin {
+        rule.allows(n.minutes)?;
     }
     let now = now_ms();
-    let twice: Option<i64> = c.query_row("SELECT id FROM requests WHERE user_id=? AND resource_id=? AND level=? AND status='pending' AND expires_at>?", (u.id, it.id, &level, now), |r| r.get(0)).optional()?;
+    let twice: Option<i64> = c.query_row("SELECT id FROM requests WHERE user_id=? AND resource_id=? AND level=? AND status='pending' AND expires_at>?", (user, it.id, &level, now), |r| r.get(0)).optional()?;
     if let Some(id) = twice {
-        return Err(AppError::Conflict(format!("You already asked for this. It waits as request {id}")));
+        return Err(AppError::Conflict(if whom.is_some() { format!("{} already waits for this, as request {id}", person.name) } else { format!("You already asked for this. It waits as request {id}") }));
     }
-    if !Progress::new(&rule.steps, &people, u.id, &[]).feasible() {
-        return Err(AppError::bad(format!("Nobody can approve this for you: the rule \"{}\" needs people who aren't there, or only you. Ask an admin to change it", rule.name)));
+    if !Progress::new(&rule.steps, &people, user, &[]).feasible() {
+        return Err(AppError::bad(format!("Nobody can approve this: the rule \"{}\" needs people who aren't there, or only you. Ask an admin to change it", rule.name)));
     }
     c.execute(
-        "INSERT INTO requests(user_id,resource_id,level,minutes,reason,status,rule,via,created_at,expires_at) VALUES(?,?,?,?,?,'pending',?,?,?,?)",
-        (u.id, it.id, &level, n.minutes, &reason, serde_json::to_string(&rule)?, n.via, now, now + WAIT_MS),
+        "INSERT INTO requests(user_id,asked_by,resource_id,level,minutes,reason,status,rule,via,created_at,expires_at) VALUES(?,?,?,?,?,?,'pending',?,?,?,?)",
+        (user, whom.map(|_| u.id), it.id, &level, n.minutes, &reason, serde_json::to_string(&rule)?, u.via.as_str(), now, now + WAIT_MS),
     )?;
     let r = load(c, c.last_insert_rowid())?;
     let why = if reason.is_empty() { String::new() } else { format!(" Reason: {reason}") };
-    audit::add(c, &u.who(), "request.new", On::Request(r.id), format!("Asked for {}. Request {}.{why}", r.what(), r.id))?;
-    let done = advance(c, app, &r, &people, out)?;
+    audit::add(c, &u.who(), "request.new", On::Request(r.id), format!("Asked for {}{}. Request {}.{why}", r.what(), if whom.is_some() { format!(", for {}", person.name) } else { String::new() }, r.id))?;
+    let theirs = whom.is_some() && Progress::new(&r.rule.steps, &people, user, &[]).refuse(u.id).is_none();
+    let done = if theirs {
+        audit::add(c, &u.who(), "request.approve", On::Request(r.id), format!("Approved request {}: {}", r.id, r.what()))?;
+        say_yes(c, app, &r, u.id, u.via.as_str(), "", out)?
+    } else {
+        advance(c, app, &r, &people, out)?
+    };
     if !done {
-        out.push(Message::shout_only(format!("{} asks for {}", u.name, r.what()), r.link()));
+        let what = if whom.is_some() { format!("{} asks for {}, for {}", u.name, r.what(), person.name) } else { format!("{} asks for {}", u.name, r.what()) };
+        if whom.is_some() {
+            out.push(Message::to(user, format!("{} asked for access for you", u.name), format!("{}. Others still have to say yes.", r.what()), r.link()));
+        }
+        out.push(Message::shout_only(what, r.link()));
     }
     Ok((r.id, done))
 }
@@ -259,7 +296,7 @@ pub async fn create(State(app): State<AppState>, u: User, Json(b): Json<Create>)
     if !b.permanent && b.minutes.is_none() {
         return Err(AppError::bad("Say for how long"));
     }
-    let new = New { resource: b.resource, level: b.level, minutes: b.minutes.filter(|_| !b.permanent), reason: b.reason, via: u.via() };
+    let new = New { resource: b.resource, level: b.level, minutes: b.minutes.filter(|_| !b.permanent), reason: b.reason };
     let (id, _) = ask(&app, &u, new).await?;
     app.db.read(move |c| Ok(Json(view(c, &load(c, id)?, &u, &People::load(c)?, true)?))).await
 }
@@ -267,7 +304,8 @@ pub async fn create(State(app): State<AppState>, u: User, Json(b): Json<Create>)
 pub async fn cancel(State(app): State<AppState>, u: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     app.db
         .write(move |c| {
-            if load(c, id)?.user != u.id {
+            let r = load(c, id)?;
+            if r.user != u.id && r.by != Some(u.id) {
                 return Err(AppError::NotFound);
             }
             pending(c, id)?;
@@ -307,9 +345,9 @@ fn view(c: &Connection, r: &Req, u: &User, people: &People, faces: bool) -> ApiR
     let can = open && p.refuse(u.id).is_none();
     let coded = open && r.user == u.id && r.misses < CODE_TRIES && c.prepare_cached("SELECT EXISTS(SELECT 1 FROM codes WHERE request_id=? AND hash<>'')")?.query_row([r.id], |x| x.get(0))?;
     Ok(json!({
-        "id": r.id, "user": person(r.user)?, "resource": { "id": r.resource, "name": r.resource_name, "kind": r.kind, "brand": r.brand }, "level": r.level, "minutes": r.minutes, "reason": r.reason,
+        "id": r.id, "user": person(r.user)?, "asked_by": r.by.map(person).transpose()?, "resource": { "id": r.resource, "name": r.resource_name, "kind": r.kind, "brand": r.brand }, "level": r.level, "minutes": r.minutes, "reason": r.reason,
         "status": r.status(), "rule": r.rule.name, "via": r.via, "steps": steps, "decisions": decisions, "waiting_for": if open { p.missing() } else { vec![] },
-        "created_at": r.created_at, "expires_at": r.expires_at, "decided_at": r.decided_at, "mine": r.user == u.id, "can_approve": can, "otp": can && r.rule.otp_approve && u.needs_code(),
+        "created_at": r.created_at, "expires_at": r.expires_at, "decided_at": r.decided_at, "mine": r.user == u.id, "can_cancel": open && (r.user == u.id || r.by == Some(u.id)), "can_approve": can, "otp": can && r.rule.otp_approve && u.needs_code(),
         "can_deny": open && may_deny(r, u, &p), "code": coded,
     }))
 }
@@ -318,16 +356,21 @@ fn may_deny(r: &Req, u: &User, p: &Progress) -> bool {
     r.user != u.id && (p.can_deny(u.id) || u.role == Role::Admin)
 }
 
-/// Which requests this person may see: their own, and the ones where the rule names them.
+/// Which requests this person may see: their own, the ones where the rule names them, and the ones in workspaces they run.
 struct Eyes<'a> {
     user: i64,
+    /// An assistant doesn't look after a workspace, whoever it works for.
+    manager: bool,
     people: &'a People,
     /// Many requests have the same rule, so each text is only looked at once.
     known: HashMap<String, bool>,
 }
 impl Eyes<'_> {
-    fn may_see(&mut self, asked_by: i64, rule: &str) -> ApiResult<bool> {
-        if asked_by == self.user || self.people.sees_all(self.user) {
+    fn new<'a>(u: &User, people: &'a People) -> Eyes<'a> {
+        Eyes { user: u.id, manager: u.via != Via::Mcp, people, known: HashMap::new() }
+    }
+    fn may_see(&mut self, whose: i64, by: Option<i64>, thing: i64, rule: &str) -> ApiResult<bool> {
+        if whose == self.user || by == Some(self.user) || self.people.sees_all(self.user) || (self.manager && self.people.looks_after(self.user, whose, thing)) {
             return Ok(true);
         }
         if let Some(k) = self.known.get(rule) {
@@ -347,12 +390,12 @@ impl Eyes<'_> {
 
 /// The newest ones that fit and that this person may see. Also says whether there are more.
 fn seen(c: &Connection, u: &User, people: &People, w: &Where, max: usize) -> ApiResult<(Vec<Req>, bool)> {
-    let mut eyes = Eyes { user: u.id, people, known: HashMap::new() };
-    let mut q = c.prepare_cached(&format!("SELECT q.id,q.user_id,q.rule FROM requests q JOIN resources r ON r.id=q.resource_id JOIN users u ON u.id=q.user_id {} ORDER BY q.id DESC", w.sql()))?;
+    let mut eyes = Eyes::new(u, people);
+    let mut q = c.prepare_cached(&format!("SELECT q.id,q.user_id,q.asked_by,q.resource_id,q.rule FROM requests q JOIN resources r ON r.id=q.resource_id JOIN users u ON u.id=q.user_id {} ORDER BY q.id DESC", w.sql()))?;
     let mut rows = q.query(w.values())?;
     let mut out = vec![];
     while let Some(r) = rows.next()? {
-        if !eyes.may_see(r.get(1)?, r.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?)? {
+        if !eyes.may_see(r.get(1)?, r.get(2)?, r.get(3)?, r.get_ref(4)?.as_str().map_err(rusqlite::Error::from)?)? {
             continue;
         }
         if out.len() == max {
@@ -374,14 +417,14 @@ pub fn to_decide(c: &Connection, u: &User) -> ApiResult<usize> {
     Ok(n)
 }
 
-const IN_PROJECT: &str = "q.resource_id IN (SELECT resource_id FROM project_resources WHERE project_id=?)";
+const IN_WORKSPACE: &str = "q.resource_id IN (SELECT resource_id FROM workspace_resources WHERE workspace_id=?)";
 
 /// Everything that waits, and the last ones that are decided.
 pub async fn list(State(app): State<AppState>, u: User, Query(s): Query<Scope>) -> ApiResult<Json<Value>> {
     app.db
         .read(move |c| {
             let (people, now) = (People::load(c)?, now_ms());
-            let which = || Where::default().maybe("q.user_id=?", (s.scope == "mine").then_some(u.id)).maybe("q.user_id=?", s.user).maybe("q.resource_id=?", s.resource).maybe(IN_PROJECT, s.project);
+            let which = || Where::default().maybe("q.user_id=?", (s.scope == "mine").then_some(u.id)).maybe("q.user_id=?", s.user).maybe("q.resource_id=?", s.resource).maybe(IN_WORKSPACE, s.workspace);
             let (mut rows, _) = seen(c, &u, &people, &which().and("q.status='pending' AND q.expires_at>?", now), usize::MAX)?;
             if s.scope != "todo" {
                 rows.extend(seen(c, &u, &people, &which().and("NOT (q.status='pending' AND q.expires_at>?)", now), PAST)?.0);
@@ -398,23 +441,23 @@ pub async fn list(State(app): State<AppState>, u: User, Query(s): Query<Scope>) 
         .await
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Find {
     #[serde(default)]
-    q: String,
+    pub q: String,
     #[serde(default)]
-    status: String,
-    resource: Option<i64>,
-    user: Option<i64>,
-    project: Option<i64>,
-    from: Option<i64>,
-    before: Option<i64>,
+    pub status: String,
+    pub resource: Option<i64>,
+    pub user: Option<i64>,
+    pub workspace: Option<i64>,
+    pub from: Option<i64>,
+    pub before: Option<i64>,
     /// How many, up to 500. A page that shows more than one part asks for all of them again when something changed.
-    limit: Option<usize>,
+    pub limit: Option<usize>,
 }
 impl Find {
     fn run(&self, c: &Connection, u: &User, people: &People, max: usize) -> ApiResult<(Vec<Req>, bool)> {
-        let mut w = Where::default().maybe("q.id<?", self.before).maybe("q.created_at>=?", self.from).maybe("q.resource_id=?", self.resource).maybe("q.user_id=?", self.user).maybe(IN_PROJECT, self.project);
+        let mut w = Where::default().maybe("q.id<?", self.before).maybe("q.created_at>=?", self.from).maybe("q.resource_id=?", self.resource).maybe("q.user_id=?", self.user).maybe(IN_WORKSPACE, self.workspace);
         let now = now_ms();
         w = match self.status.as_str() {
             "" => w,
@@ -473,7 +516,8 @@ pub async fn one(State(app): State<AppState>, u: User, Path(id): Path<i64>) -> A
     app.db
         .read(move |c| {
             let (r, people) = (load(c, id)?, People::load(c)?);
-            if !u.sees_all() && r.user != u.id && !r.progress(&people, &[]).can_deny(u.id) {
+            let runs = workspaces::looks_after(&u, &people, r.user, r.resource);
+            if !u.sees_all() && r.user != u.id && r.by != Some(u.id) && !runs && !r.progress(&people, &[]).can_deny(u.id) {
                 return Err(AppError::NotFound);
             }
             Ok(Json(view(c, &r, &u, &people, true)?))
@@ -530,7 +574,7 @@ pub async fn approve(State(app): State<AppState>, u: User, Path(id): Path<i64>, 
             let r = pending(c, id)?;
             let mut out = vec![];
             audit::add(c, &u.who(), "request.approve", On::Request(id), format!("Approved request {id}: {}", r.what()))?;
-            say_yes(c, &a, &r, u.id, u.via(), &plain_note(&b.note), &mut out)?;
+            say_yes(c, &a, &r, u.id, u.via.as_str(), &plain_note(&b.note), &mut out)?;
             Ok((view(c, &load(c, id)?, &viewer, &People::load(c)?, true)?, out))
         })
         .await?;
@@ -552,7 +596,7 @@ pub async fn deny(State(app): State<AppState>, u: User, Path(id): Path<i64>, Jso
             let note = plain_note(&b.note);
             c.execute(
                 "INSERT INTO approvals(request_id,step,user_id,decision,via,note,at) VALUES(?,?,?,'no',?,?,?) ON CONFLICT(request_id,user_id) DO UPDATE SET step=excluded.step, decision='no', via=excluded.via, note=excluded.note, at=excluded.at",
-                (id, p.current().unwrap_or(0) as i64, u.id, u.via(), &note, now_ms()),
+                (id, p.current().unwrap_or(0) as i64, u.id, u.via.as_str(), &note, now_ms()),
             )?;
             close(c, id, "denied")?;
             audit::add(c, &u.who(), "request.deny", On::Request(id), format!("Denied request {id}: {}", r.what()))?;

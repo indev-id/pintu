@@ -1,10 +1,11 @@
-//! One SQLite file.
+//! One SQLite file, encrypted as a whole by SQLCipher: every page of it, and of the log of changes next to it.
 
 use super::error::AppError;
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, ParamsFromIter, ToSql, TransactionBehavior};
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,12 +20,22 @@ pub struct Db {
 
 impl Db {
     /// Also returns the version that the file had, from before it was brought up to date.
-    pub fn open(path: &Path) -> anyhow::Result<(Self, usize)> {
+    pub fn open(path: &Path, key: &str) -> anyhow::Result<(Self, usize)> {
         if !path.exists() {
             pintu_client::config::write_private(path, b"")?;
         }
+        // The key as it is, and not a password that SQLCipher would first have to stretch. It has to come before anything else.
+        let key = format!("PRAGMA key = \"x'{key}'\";");
+        encrypt(path, &key)?;
+        // Say it now, and not after a pool has tried for a while.
+        let c = Connection::open(path)?;
+        c.execute_batch(&key)?;
+        c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(())).map_err(|e| anyhow::anyhow!("{} can't be opened. Is this the key that it was made with? ({e})", path.display()))?;
+        drop(c);
         let pool = |how: TransactionBehavior, pragmas: &'static str, size: u32| {
+            let key = key.clone();
             let mgr = SqliteConnectionManager::file(path).with_init(move |c| {
+                c.execute_batch(&key)?;
                 c.set_transaction_behavior(how);
                 c.set_prepared_statement_cache_capacity(128);
                 c.execute_batch(pragmas)
@@ -60,6 +71,44 @@ impl Db {
     {
         in_one(self.writer.clone(), f).await
     }
+}
+
+/// Up to 0.2.0 the file was a plain one. Makes an encrypted copy, and puts it in its place once it is complete.
+fn encrypt(path: &Path, key: &str) -> anyhow::Result<()> {
+    let mut start = [0; 16];
+    if std::fs::File::open(path)?.read_exact(&mut start).is_err() || &start != b"SQLite format 3\0" {
+        return Ok(());
+    }
+    let new = path.with_extension("db.new");
+    // From a time before that stopped halfway.
+    if new.exists() {
+        std::fs::remove_file(&new)?;
+    }
+    pintu_client::config::write_private(&new, b"")?;
+    let c = Connection::open(path)?;
+    // Alone from here on, or changes that someone else makes now would be lost. This also takes in what is still in the log.
+    let mode: Result<String, _> = c.execute_batch("PRAGMA busy_timeout=2000; PRAGMA locking_mode=EXCLUSIVE;").and_then(|_| c.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0)));
+    anyhow::ensure!(mode.is_ok_and(|m| m == "delete"), "{} is in use by another pintu. Stop that one first", path.display());
+    c.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
+    let count = |of: &str| -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut q = c.prepare(&format!("SELECT name FROM {of}.sqlite_master WHERE type='table' ORDER BY name"))?;
+        let names: Vec<String> = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        names.into_iter().map(|n| c.query_row(&format!("SELECT COUNT(*) FROM {of}.\"{n}\""), [], |r| r.get(0)).map(|rows| (n, rows))).collect()
+    };
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    c.execute(&format!("ATTACH DATABASE ? AS new KEY {}", key.trim_start_matches("PRAGMA key = ").trim_end_matches(';')), [new.to_string_lossy()])?;
+    c.query_row("SELECT sqlcipher_export('new')", [], |_| Ok(()))?;
+    c.execute_batch(&format!("PRAGMA new.user_version={version};"))?;
+    let whole: String = c.query_row("PRAGMA new.integrity_check", [], |r| r.get(0))?;
+    anyhow::ensure!(whole == "ok" && count("main")? == count("new")?, "the encrypted copy of {} is not complete, so nothing was changed: {whole}", path.display());
+    c.execute_batch("DETACH DATABASE new")?;
+    std::fs::File::open(&new)?.sync_all()?;
+    std::fs::rename(&new, path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    tracing::info!("{} is encrypted now", path.display());
+    Ok(())
 }
 
 /// How long to wait for a connection before telling people that pintu is busy.
@@ -247,6 +296,30 @@ CREATE TABLE recordings (
 CREATE INDEX recordings_access ON recordings(access_id);
 CREATE INDEX recordings_ended ON recordings(ended_at);
 CREATE INDEX recordings_started ON recordings(started_at);
+"#, r#"
+-- For the tokens of AI assistants: what they may do, and which program they are for.
+ALTER TABLE sessions ADD COLUMN scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN app TEXT NOT NULL DEFAULT '';
+"#, r#"
+-- What was called a project is a workspace now. It has a stage, like production, and people who run it.
+ALTER TABLE projects RENAME TO workspaces;
+ALTER TABLE project_members RENAME TO workspace_members;
+ALTER TABLE project_resources RENAME TO workspace_resources;
+ALTER TABLE workspace_members RENAME COLUMN project_id TO workspace_id;
+ALTER TABLE workspace_resources RENAME COLUMN project_id TO workspace_id;
+ALTER TABLE grants RENAME COLUMN project_id TO workspace_id;
+ALTER TABLE invites RENAME COLUMN project_id TO workspace_id;
+DROP INDEX project_resources_resource;
+DROP INDEX grants_project;
+CREATE INDEX workspace_resources_resource ON workspace_resources(resource_id);
+CREATE INDEX workspace_members_user ON workspace_members(user_id);
+CREATE INDEX grants_workspace ON grants(workspace_id);
+ALTER TABLE workspaces ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspace_members ADD COLUMN manager INTEGER NOT NULL DEFAULT 0;
+-- Someone else who started it, because they want this person to have access.
+ALTER TABLE requests ADD COLUMN asked_by INTEGER REFERENCES users(id);
+-- The face that someone has. Empty until pintu has given them one.
+ALTER TABLE users ADD COLUMN face TEXT NOT NULL DEFAULT '';
 "#];
 
 /// Returns the version that it started from.
@@ -266,11 +339,49 @@ pub(super) fn migrate(c: &mut Connection) -> anyhow::Result<usize> {
 mod tests {
     use super::*;
 
+    const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+    #[test]
+    fn a_plain_file_becomes_an_encrypted_one() {
+        let dir = std::env::temp_dir().join(format!("pintu-db-{}", hex::encode(pintu_core::random_bytes::<8>())));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("pintu.db");
+        let mut old = Connection::open(&path).unwrap();
+        old.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())).unwrap();
+        migrate(&mut old).unwrap();
+        old.execute_batch("INSERT INTO teams(name,created_at) VALUES('Backend',0),('Secret squad',0); DELETE FROM teams WHERE id=2; INSERT INTO audit VALUES(1,0,NULL,'x','','x','x','x','');").unwrap();
+        // Someone else still works with it.
+        assert!(Db::open(&path, KEY).is_err_and(|e| e.to_string().contains("in use")));
+        drop(old);
+        // Left behind by a time that stopped halfway.
+        std::fs::write(dir.join("pintu.db.new"), b"half").unwrap();
+        let (db, was) = Db::open(&path, KEY).unwrap();
+        assert_eq!(was, MIGRATIONS.len());
+        let c = db.direct().unwrap();
+        assert_eq!(c.query_row("SELECT name FROM teams", [], |r| r.get::<_, String>(0)).unwrap(), "Backend");
+        // Numbers still go on where they were, and the audit log still only grows.
+        c.execute("INSERT INTO teams(name,created_at) VALUES('New',0)", []).unwrap();
+        assert_eq!(c.last_insert_rowid(), 3);
+        assert!(c.execute("DELETE FROM audit", []).is_err());
+        for f in std::fs::read_dir(&dir).unwrap() {
+            let raw = std::fs::read(f.unwrap().path()).unwrap();
+            assert!(!["SQLite format", "Backend", "CREATE TABLE"].iter().any(|t| raw.windows(t.len()).any(|w| w == t.as_bytes())));
+        }
+        assert!(!dir.join("pintu.db.new").exists());
+        // A backup is as unreadable as the file itself, and opens with the same key.
+        c.execute("VACUUM INTO ?", [dir.join("copy.db").to_string_lossy()]).unwrap();
+        assert!(!std::fs::read(dir.join("copy.db")).unwrap().starts_with(b"SQLite format"));
+        assert_eq!(Db::open(&dir.join("copy.db"), KEY).unwrap().1, MIGRATIONS.len());
+        drop(c);
+        assert!(Db::open(&path, &KEY.replace("00", "ff")).is_err_and(|e| e.to_string().contains("Is this the key")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn looking_never_waits_and_never_changes() {
         let dir = std::env::temp_dir().join(format!("pintu-db-{}", hex::encode(pintu_core::random_bytes::<8>())));
         std::fs::create_dir(&dir).unwrap();
-        let (db, was) = Db::open(&dir.join("pintu.db")).unwrap();
+        let (db, was) = Db::open(&dir.join("pintu.db"), KEY).unwrap();
         assert_eq!(was, 0);
         let count = |c: &Connection| -> Result<i64, AppError> { Ok(c.query_row("SELECT COUNT(*) FROM teams", [], |r| r.get(0))?) };
         let (started, wait) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());

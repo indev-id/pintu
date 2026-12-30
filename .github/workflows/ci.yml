@@ -26,13 +26,14 @@ jobs:
           for f in web/*.js; do cp "$f" "$RUNNER_TEMP/m.mjs"; node --check "$RUNNER_TEMP/m.mjs"; done
           sh -n install.sh && shellcheck -s sh install.sh
 
-  # Each against the real program: people (messages, codes and rules), record (recordings, with a real sshd),
-  # storage (keys for files, with a stand-in for the providers), minio (the same with a real MinIO and Silo),
-  # e2e (real databases and a real sshd), tls (encrypted connections to databases), install (a Debian with systemd).
+  # Each against the real program: people (messages, codes and rules), mcp (AI assistants and their tokens),
+  # record (recordings, with a real sshd), storage (keys for files, with a stand-in for the providers), minio (the same
+  # with a real MinIO and Silo), e2e (real databases and a real sshd), tls (encrypted connections to databases), kube (a real
+  # Kubernetes), install (a Debian with systemd).
   live:
     strategy:
       fail-fast: false
-      matrix: { suite: [people, record, storage, minio, e2e, tls, install] }
+      matrix: { suite: [people, mcp, record, storage, minio, e2e, tls, kube, install] }
     runs-on: ubuntu-latest
     env:
       TARGET: x86_64-unknown-linux-musl

@@ -23,8 +23,8 @@ The password of all of them is `pintu demo password`.
 | `hadi@example.com` | Admin | The second admin, who can approve what Anna asks for |
 | `dewi@example.com` | Auditor | Sees everything and changes nothing. Owns databases too |
 | `budi@example.com` | Member | Asks a lot: an example of nearly every answer |
-| `cici@example.com` | Member | Asks, and approves for others |
-| `eko@example.com` | Member | In two projects, and is reading a log right now |
+| `cici@example.com` | Member | Looks after the workspace Webshop, asks, and approves for others |
+| `eko@example.com` | Member | Looks after the workspace Webshop testing, and is reading a log right now |
 | `gita@example.com` | Member | Finance. Is using the cache right now |
 | `indah@example.com` | Member | Never signed in: starts with the authenticator app |
 
@@ -41,7 +41,7 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 | | | Who approves |
 | --- | --- | --- |
 | `orders-db` | PostgreSQL | `read`: Cici or Anna. `write`: a database owner, then an admin. `schema`: two levels, with "or" and "and" |
-| `billing-db` | MySQL | `read`: Cici and an admin, both. `schema`: five levels. Only for Finance and the project Billing |
+| `billing-db` | MySQL | `read`: Cici and an admin, both. `schema`: five levels. Only for Finance and the workspace Billing |
 | `shop-db` | MariaDB | A database owner, also without an end. Reachable without the tunnel |
 | `catalog` | MongoDB | Cici or Anna |
 | `sessions` | Redis | Cici and an admin, both |
@@ -52,6 +52,8 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 | `assets` | DigitalOcean Spaces | Nobody has to |
 | `photos` | Silo | `read`: nobody has to. `write`: Cici or Anna |
 | `web-1` | Linux server, recorded | `deploy`: an admin. `ops`: Cici and an admin |
+| `shop-dev` | Kubernetes, to try things | A manager of the workspace, which is Eko |
+| `shop-prod` | Kubernetes, production | `view`: a manager, which is Cici. `edit`: a manager, then an admin |
 | `shop-logs` | Log files | Nobody has to |
 | `mailbox` | Any port | An admin |
 | `reports-db`, `office-logs` | Not connected: the machine in the office is off | |
@@ -81,6 +83,11 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
    [Silo](https://github.com/pgsty/silo), which carries on MinIO, at http://localhost:3929.
    The other four buckets are made up: [cloud.py](cloud.py) stands in for Amazon, Cloudflare, Backblaze and DigitalOcean at
    http://localhost:3928, and forgets everything when it stops.
+8. With `kubectl` on your computer, run `target/debug/pintu connect shop-dev --level edit -- kubectl get deployments,pods` as Budi. Your own kubeconfig
+   stays as it is. It is a real Kubernetes, but without a machine, so the pods wait forever.
+9. As Cici, open the workspace **Webshop** and look after its people. Then switch to another workspace on top of the page.
+10. Use Claude Code, or another assistant you have. As Budi, click the name and open **AI assistants**, make a token, and paste the line
+   into a terminal. Then ask it: *What can I use in pintu right now?* `claude mcp remove pintu` takes it out again.
 
 The past weeks are made up, so there is something to see in **Metrics** and **History**. The audit log and the recordings are real, so they only start today.
 

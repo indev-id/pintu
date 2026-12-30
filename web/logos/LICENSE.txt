@@ -4,6 +4,9 @@ Amazon S3, Cloudflare (r2) and DigitalOcean (spaces) come from https://github.co
 and MinIO from https://github.com/simple-icons/simple-icons. Both are CC0 1.0, in the public domain. Silo comes from its own
 repository, https://github.com/pgsty/silo.
 
+Claude Code (claude), Cursor, OpenAI (codex), Gemini and the Model Context Protocol (mcp) come from Lobe Icons 1.107.0,
+https://github.com/lobehub/lobe-icons, under the MIT License, Copyright (c) 2023 LobeHub.
+
 All others but Valkey come from Devicon 2.17.0, https://github.com/devicons/devicon:
 
 The MIT License (MIT)

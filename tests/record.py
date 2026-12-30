@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Recording what people do on a server: with a real sshd, and also when something goes wrong. Needs no Docker.
 Runs its three parts at the same time. For only one of them: tests/record.py terminal"""
-import concurrent.futures, fcntl, getpass, json, os, pty, re, select, shlex, signal, sqlite3, struct, subprocess, sys, termios, time, traceback
+import concurrent.futures, fcntl, getpass, json, os, pty, re, select, shlex, shutil, signal, struct, subprocess, sys, termios, time, traceback
 from lib import *
 
 PARTS = ["terminal", "files", "trouble"]
@@ -272,15 +272,15 @@ try:
         ok("an admin's look is written down", s == 200 and len(seen()) == 1 and seen()[0]["who"] == "Anna" and "what Budi did on web-1" in seen()[0]["text"], seen())
         ok("the audit log has the fingerprint", any(hashlib.sha256(text.encode()).hexdigest() in l["text"] for l in anna.get("/audit?about=recording")[1]))
         # As if the oldest had been handed over last.
-        c = sqlite3.connect(DATA / "pintu.db", timeout=10)
-        c.execute("UPDATE recordings SET started_at=started_at-3600000 WHERE id=?", (n,))
-        c.commit()
+        def shift(by):
+            with Database(DATA) as db:
+                db.execute("UPDATE recordings SET started_at=started_at+? WHERE id=?", (by, n))
+        shift(-3600000)
         every, page = recs(), recs(q="?limit=2")
         while page and len(more := recs(q=f"?limit=2&before={page[-1]['id']}")):
             page += more
         ok("the list goes by when it happened, page by page", page == every and [r["started_at"] for r in every] == sorted((r["started_at"] for r in every), reverse=True) and every[-1]["id"] == n and len(every) > 2, [r["id"] for r in page])
-        c.execute("UPDATE recordings SET started_at=started_at+3600000 WHERE id=?", (n,))
-        c.commit()
+        shift(3600000)
         used = anna.get("/settings")[1]["recordings"]
         ok("the settings say how much space they take", used["count"] == len(recs()) and 0 < used["bytes"] < 100_000, used)
         ok("they can be found", len(recs(q="?kind=files")) == 2 and recs(q="?q=nobody") == [] and recs(q="?q=web-1&limit=1") == recs()[:1] and len(recs(q=f"?access={recs()[0]['access']}")) >= 1)
@@ -342,13 +342,19 @@ try:
         wait(lambda: not list(SHELF.iterdir()), 5)
         stop(srv)
         n = subprocess.run([BIN, "server", "--data", str(DATA), "backup", str(TMP / "copy.db")], capture_output=True, text=True)
-        c = sqlite3.connect(DATA / "pintu.db")
-        count = c.execute("SELECT COUNT(*) FROM recordings").fetchone()[0]
-        ok("a backup has them too", sqlite3.connect(TMP / "copy.db").execute("SELECT COUNT(*) FROM recordings").fetchone()[0] == count >= 4, n.stderr)
-        old, bad = [r[0] for r in c.execute("SELECT id FROM recordings ORDER BY id LIMIT 2")]
-        c.execute("UPDATE recordings SET ended_at=ended_at-31*86400000 WHERE id=?", (old,))
-        c.execute("UPDATE recordings SET data=(SELECT data FROM recordings ORDER BY id DESC LIMIT 1) WHERE id=?", (bad,))
-        c.commit(); c.close()
+        # Putting it back takes the copy and the key.
+        back = TMP / "back"
+        back.mkdir()
+        (TMP / "copy.db").rename(back / "pintu.db")
+        shutil.copy(DATA / "pintu.key", back)
+        with Database(back) as db:
+            copied = db.execute("SELECT COUNT(*) FROM recordings")[0][0]
+        with Database(DATA) as db:
+            count = db.execute("SELECT COUNT(*) FROM recordings")[0][0]
+            ok("a backup has them too", copied == count >= 4, n.stderr)
+            (old,), (bad,) = db.execute("SELECT id FROM recordings ORDER BY id LIMIT 2")
+            db.execute("UPDATE recordings SET ended_at=ended_at-31*86400000 WHERE id=?", (old,))
+            db.execute("UPDATE recordings SET data=(SELECT data FROM recordings ORDER BY id DESC LIMIT 1) WHERE id=?", (bad,))
         srv = server()
         ok("what is older is deleted", wait(lambda: old not in [x["id"] for x in recs()], 5) and len(recs()) == count - 1)
         ok("and the audit log says so", any(l["action"] == "recording.forget" for l in anna.get("/audit?about=recording")[1]))
