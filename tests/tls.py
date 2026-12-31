@@ -5,18 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from lib import *
 
 C = TMP / "certs"
-C.mkdir()
-
-
-def openssl(*a):
-    subprocess.run(["openssl", *map(str, a)], check=True, capture_output=True, cwd=C)
-
-
-def cert(name, host):
-    (C / f"{name}.ext").write_text(f"subjectAltName=IP:{host}\nbasicConstraints=CA:FALSE\n")
-    openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}")
-    openssl("x509", "-req", "-in", f"{name}.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", f"{name}.ext", "-out", f"{name}.pem")
-    (C / f"{name}.both").write_text((C / f"{name}.key").read_text() + (C / f"{name}.pem").read_text())
 
 
 def check(kind, url, tls="verify", ca=True):
@@ -28,9 +16,7 @@ def check(kind, url, tls="verify", ca=True):
 
 
 try:
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=test-ca", "-addext", "basicConstraints=critical,CA:TRUE")
-    cert("good", "127.0.0.1")
-    cert("other", "10.9.9.9")
+    certificates(C, good="127.0.0.1", other="10.9.9.9")
     vol = ["-v", f"{C}:/certs:ro"]
     own = "cp /certs/{0}.* /tmp/ && chmod 600 /tmp/{0}.* && chown {1} /tmp/{0}.* && exec docker-entrypoint.sh "
     pg = lambda n: container(f"pg-{n}", "postgres:17-alpine", 5432, *vol, "--entrypoint", "sh", env=["POSTGRES_PASSWORD=root"], cmd=["-c", own.format(n, "postgres") + f"postgres -c ssl=on -c ssl_cert_file=/tmp/{n}.pem -c ssl_key_file=/tmp/{n}.key"])

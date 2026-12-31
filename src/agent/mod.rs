@@ -2,11 +2,13 @@
 //! has to be opened to the internet. Only the agent knows the passwords that make accounts.
 
 mod config;
+mod files;
 mod guard;
 mod journal;
 mod k8s;
 mod logs;
 mod mongo;
+mod mssql;
 mod mysql;
 mod postgres;
 mod redis;
@@ -50,10 +52,10 @@ pub struct Storage {
     /// Storage: the bucket.
     #[arg(long)]
     bucket: Option<String>,
-    /// Not for r2 and spaces: only this folder in it, like 2026/invoices/.
+    /// Not for r2, spaces and linode: only this folder in it, like 2026/invoices/.
     #[arg(long)]
     folder: Option<String>,
-    /// s3 and spaces: like eu-central-1.
+    /// s3, spaces, linode and hetzner: like eu-central-1.
     #[arg(long)]
     region: Option<String>,
     /// r2: the number of the Cloudflare account.
@@ -62,7 +64,7 @@ pub struct Storage {
     /// r2: eu, us or fedramp, when the bucket was made there.
     #[arg(long)]
     jurisdiction: Option<String>,
-    /// s3 and b2: the name of the key that may make others. minio and silo: the user of this agent.
+    /// s3 and b2: the name of the key that may make others. hetzner and gcs: the access key of this agent. minio and silo: the user of this agent.
     #[arg(long)]
     key: Option<String>,
     /// Storage: its secret, password or token. Asks if you leave it out.
@@ -210,7 +212,7 @@ async fn join(path: &Path, state: &Path, server: String, token: Option<String>, 
 async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, force: bool) -> Result<()> {
     let c = if path.exists() { Config::load(path)? } else { Config::default() };
     if r.kind.is_empty() {
-        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, kubernetes, logs, s3, r2, b2, spaces, minio, silo or tcp", "")?;
+        r.kind = ask::line("What is it? postgres, mysql, mssql, mongodb, redis, ssh, kubernetes, logs, s3, r2, b2, spaces, linode, hetzner, gcs, minio, silo or tcp", "")?;
     }
     let kind = Kind::parse(&r.kind).with_context(|| format!("pintu doesn't know \"{}\"", r.kind))?;
     r.kind = r.kind.trim().to_ascii_lowercase();
@@ -225,9 +227,10 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
         Kind::Logs if r.files.is_empty() => r.files = split(&ask::line("Which files? Separate several with commas", "/var/log/nginx/*.log")?),
         Kind::Ssh if r.address.is_empty() => r.address = ask::usual("Address of the server", "127.0.0.1:22")?,
         Kind::Tcp if r.address.is_empty() => r.address = ask::line("Host and port", "")?,
-        Kind::Postgres | Kind::Mysql | Kind::Mongodb | Kind::Redis if r.url.is_empty() => {
+        Kind::Postgres | Kind::Mysql | Kind::Mssql | Kind::Mongodb | Kind::Redis if r.url.is_empty() => {
             let example = match kind {
                 Kind::Mysql => "mysql://pintu_admin:password@127.0.0.1/orders",
+                Kind::Mssql => "mssql://pintu_admin:password@127.0.0.1/orders",
                 Kind::Mongodb => "mongodb://pintu_admin:password@127.0.0.1/orders?authSource=admin",
                 Kind::Redis => "redis://default:password@127.0.0.1",
                 _ => "postgres://pintu_admin:password@127.0.0.1/orders",
@@ -316,6 +319,19 @@ fn ask_storage(r: &mut Guarded) -> Result<()> {
         "spaces" => {
             ask(&mut r.region, "Region, like fra1", "")?;
             "API token that may read, make and delete Spaces keys"
+        }
+        "linode" => {
+            ask(&mut r.region, "Region, like nl-ams", "")?;
+            "Personal access token that may read and write Object Storage"
+        }
+        "hetzner" => {
+            ask(&mut r.region, "Location: fsn1, nbg1 or hel1", "")?;
+            ask(&mut r.key, "Access key of this agent", "")?;
+            "Its secret key"
+        }
+        "gcs" => {
+            ask(&mut r.key, "Access key of this agent, which begins with GOOG", "")?;
+            "Its secret"
         }
         "b2" => {
             ask(&mut r.key, "keyID of the key that may make others", "")?;
@@ -451,7 +467,7 @@ async fn run(path: PathBuf, state: PathBuf) -> Result<()> {
     // The settings can have changed while it was off. What they don't offer anymore ends now.
     {
         let (config, mut journal) = (agent.config.read(), agent.journal.lock());
-        for e in journal.all().iter().filter(|e| !moved(e, config.get(&e.resource)) && outside(e, config.get(&e.resource))) {
+        for e in journal.all().iter().filter(|e| (!moved(e, config.get(&e.resource)) || e.place.as_ref().is_some_and(s3::went_through)) && outside(e, config.get(&e.resource))) {
             journal.over(e.access);
         }
     }
@@ -576,7 +592,7 @@ impl Agent {
         // What couldn't be removed later isn't made.
         ensure!(!r.kind()?.has_accounts() || guard::is_ours(&account, s.access), "\"{account}\" can't be the name of an account");
         let key = s3::key_id(&r);
-        self.journal.lock().add(Entry { access: s.access, resource: r.name.clone(), account: account.clone(), expires_at: s.expires_at, key: key.clone(), place: Some(r.place()?), visitor: r.record.then(|| Visitor::new(&s)) })?;
+        self.journal.lock().add(Entry { access: s.access, resource: r.name.clone(), account: account.clone(), level: s.level.clone(), expires_at: s.expires_at, key: key.clone(), place: Some(r.place()?), visitor: r.record.then(|| Visitor::new(&s)) })?;
         match guard::create(&r, &s, &account, &key, &self.state).await {
             Ok(c) => {
                 self.stops.lock().insert(s.access, watch::channel(false).0);
@@ -628,6 +644,10 @@ impl Agent {
                 }
             },
         };
+        // And one that began while the account was still there.
+        if let Some(stop) = self.stops.lock().remove(&access) {
+            stop.send_replace(true);
+        }
         if error.is_empty() {
             self.locks.lock().remove(&access);
         }
@@ -636,7 +656,7 @@ impl Agent {
 
     async fn take_away(&self, e: &Entry) -> Result<()> {
         self.journal.lock().over(e.access);
-        if e.place.as_ref().is_none_or(|p| p.kind.has_accounts()) {
+        if e.place.as_ref().is_none_or(|p| p.kind.has_accounts() && !s3::went_through(p)) {
             let r = self.config.read().get(&e.resource).cloned();
             let mut r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
             ensure!(!moved(e, Some(&r)), "{} leads somewhere else now, so its account {} can't be removed. Set it back for a moment", e.resource, e.account);
@@ -720,9 +740,15 @@ impl Agent {
 
     /// Someone connects. The agent looks by itself whether that access is still alive.
     async fn open(&self, server: &str, access: i64, token: &str, options: LogOptions) -> Result<()> {
-        let e = self.journal.lock().get(access).cloned().filter(|e| e.expires_at > now_ms()).context("this access is over")?;
+        // First ask to be told of the end, and only then look. The other way round it could end in between, and nobody would say so.
         let mut stop = self.stops.lock().entry(access).or_insert_with(|| watch::channel(false).0).subscribe();
+        let e = self.journal.lock().get(access).cloned().filter(|e| e.expires_at > now_ms());
+        let Some(e) = e else {
+            self.stops.lock().remove(&access);
+            bail!("this access is over");
+        };
         let r = self.config.read().get(&e.resource).cloned().context("this resource is gone")?;
+        ensure!(!outside(&e, Some(&r)), "the settings of {} have changed, so this access is over", e.resource);
         let headers = [("x-pintu-stream", token.to_string())];
         let left = Duration::from_millis((e.expires_at - now_ms()).max(0) as u64);
         let work = async {
@@ -737,6 +763,11 @@ impl Agent {
                 if let Err(e) = over {
                     tracing::warn!("access {access}: {e:#}");
                 }
+            } else if s3::through(&r) {
+                let ws = wire::connect(server, "/api/agents/stream", &headers).await?;
+                let (person, mine) = tokio::io::duplex(256 * 1024);
+                let (_, over) = tokio::join!(wire::join(ws, person), files::serve(mine, &r, &e, &self.state));
+                over?;
             } else {
                 let target = guard::dial(&r).await?;
                 wire::join(wire::connect(server, "/api/agents/stream", &headers).await?, target).await;

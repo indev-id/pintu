@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for AWS, Cloudflare, Backblaze and DigitalOcean, for the demo and the tests. It makes and deletes keys like
+"""A stand-in for AWS, Cloudflare, Backblaze, DigitalOcean and Linode, for the demo and the tests. It makes and deletes keys like
 they do, and serves files only to whoever signs right and may have them. Everything is forgotten when it stops."""
 import fnmatch, hashlib, hmac, json, re, secrets, sys, threading, time
 from datetime import datetime, timezone
@@ -20,7 +20,7 @@ AGENT = {"Statement": [
     {"Effect": "Allow", "Action": "iam:ListAccessKeys", "Resource": f"{USERS}*"},
 ]}
 # What the agent signs in with. Not secrets: they open nothing but this.
-MAKERS = {"aws": ("demo-aws-agent", "demo-aws-secret"), "b2": ("003demo", "demo-b2-secret"), "r2": "demo-cloudflare-token", "do": "demo-digitalocean-token"}
+MAKERS = {"aws": ("demo-aws-agent", "demo-aws-secret"), "b2": ("003demo", "demo-b2-secret"), "r2": "demo-cloudflare-token", "do": "demo-digitalocean-token", "linode": "demo-linode-token"}
 
 lock = threading.RLock()
 users, keys = {}, {}  # AWS users by name, and every key that opens files, by its id
@@ -29,6 +29,7 @@ buckets = {
     "media": ("r2", "auto", {"logo.txt": b"A picture, one day\n", "press/kit.txt": b"For the press\n"}),
     "backups": ("b2", "eu-central-003", {"orders/monday.txt": b"All of monday\n", "orders/tuesday.txt": b"All of tuesday\n"}),
     "assets": ("do", "fra1", {"site.css": b"body { margin: 0 }\n"}),
+    "uploads": ("linode", "nl-ams-1", {"form.txt": b"Filled in on monday\n"}),
     "private": ("aws", "eu-central-1", {"salaries.txt": b"Nobody may read this\n"}),
 }
 # For tests: new keys need a while, nothing answers, nothing can be deleted, and so many lists still miss what is new.
@@ -122,6 +123,8 @@ class Cloud(BaseHTTPRequestHandler):
             way, no = self.cloudflare, lambda e: self.json({"success": False, "errors": [{"code": e.code, "message": e.text}], "result": None}, e.status)
         elif path.startswith("/b2api/") or path.startswith("/v2/"):
             way, no = self.backblaze if path.startswith("/b2api/") else self.digitalocean, lambda e: self.json({"status": e.status, "code": e.code, "id": e.code, "message": e.text}, e.status)
+        elif path.startswith("/v4/"):
+            way, no = self.linode, lambda e: self.json({"errors": [{"reason": e.text}]}, e.status)
         elif path == "/" and self.command == "POST":
             way, no = self.iam, lambda e: self.answer(e.status, f"<ErrorResponse><Error><Type>Sender</Type><Code>{e.code}</Code><Message>{escape(e.text)}</Message></Error></ErrorResponse>")
         try:
@@ -315,12 +318,42 @@ class Cloud(BaseHTTPRequestHandler):
             return self.answer(204)
         raise No(404, "not_found", "The resource you were accessing could not be found.")
 
+    # ---- Linode: keys with a number
+
+    def linode(self, path):
+        self.bearer(MAKERS["linode"])
+        what, _, rest = path.removeprefix("/v4/object-storage/").partition("/")
+        shown = lambda i, k: {"id": k["number"], "label": k["name"], "access_key": i, "secret_key": "[REDACTED]", "limited": True, "bucket_access": [{"region": "nl-ams", "bucket_name": k["bucket"], "permissions": "read_write" if k["write"] else "read_only"}]}
+        if what == "buckets" and self.command == "GET":
+            region, _, name = rest.partition("/")
+            if region != "nl-ams" or buckets.get(name, ("",))[0] != "linode":
+                raise No(404, "not_found", "Not found")
+            return self.json({"label": name, "region": region, "hostname": f"{name}.nl-ams-1.linodeobjects.com", "s3_endpoint": "nl-ams-1.linodeobjects.com", "endpoint_type": "E1"})
+        mine = {str(k["number"]): i for i, k in keys.items() if k["from"] == "linode"}
+        if what == "keys" and self.command == "GET":
+            page, size = int(self.q.get("page", 1)), int(self.q.get("page_size", 100))
+            if not 25 <= size <= 500:
+                raise No(400, "bad_request", "Must be 25-500")
+            part = [] if blind() else [shown(i, keys[i]) for i in mine.values()]
+            return self.json({"data": part[(page - 1) * size:page * size], "page": page, "pages": max(1, -(-len(part) // size)), "results": len(part)})
+        if what == "keys" and self.command == "POST":
+            b, id, secret = json.loads(self.body), secrets.token_hex(10).upper(), secrets.token_urlsafe(30)
+            (g,) = b["bucket_access"]
+            if not re.fullmatch(r".{3,50}", b["label"]) or g["region"] != "nl-ams" or g["permissions"] not in ("read_only", "read_write") or buckets.get(g["bucket_name"], ("",))[0] != "linode":
+                raise No(400, "bad_request", "bucket_access is not valid")
+            self.new(b["label"], "linode", id, secret, bucket=g["bucket_name"], write=g["permissions"] == "read_write", number=secrets.randbelow(10**9))
+            return self.json({**shown(id, keys[id]), "secret_key": secret})
+        if what == "keys" and self.command == "DELETE" and rest in mine:
+            self.drop(mine[rest])
+            return self.json({})
+        raise No(404, "not_found", "Not found")
+
     # ---- the files
 
     def files(self, path):
         bucket, _, name = path[1:].partition("/")
         known = buckets.get(bucket)
-        k = self.signed(lambda i: (x := keys.get(i)) and x["since"] <= time.time() and x or None, "s3", [known[1], *(["us-east-1"] if known[0] == "r2" else [])] if known else ["eu-central-1", "auto", "eu-central-003", "fra1", "us-east-1"])
+        k = self.signed(lambda i: (x := keys.get(i)) and x["since"] <= time.time() and x or None, "s3", [known[1], *(["us-east-1"] if known[0] == "r2" else [])] if known else ["eu-central-1", "auto", "eu-central-003", "fra1", "nl-ams-1", "us-east-1"])
         if bucket and (not known or known[0] != k["from"]):
             raise No(404, "NoSuchBucket", "The specified bucket does not exist")
         act = "buckets" if not bucket else "where" if "location" in self.q else {"GET": "get", "HEAD": "get", "PUT": "put", "DELETE": "delete"}.get(self.command, "other") if name else "list"

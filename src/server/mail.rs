@@ -29,7 +29,7 @@ macro_rules! pictures {
     ($($id:literal),*) => { &[$(Picture { id: $id, png: include_bytes!(concat!("mail/", $id, ".png")) }),*] };
 }
 /// 96 x 96: the files of web/logos on a white tile. pintu.png is brand/pintu-icon.svg, 64 x 64.
-static PICTURES: &[Picture] = pictures!["pintu", "postgres", "mysql", "mariadb", "mongodb", "redis", "valkey", "ssh", "kubernetes", "logs", "s3", "r2", "b2", "spaces", "minio", "silo", "tcp"];
+static PICTURES: &[Picture] = pictures!["pintu", "postgres", "mysql", "mariadb", "mssql", "mongodb", "redis", "valkey", "ssh", "kubernetes", "logs", "s3", "r2", "b2", "spaces", "linode", "hetzner", "gcs", "minio", "silo", "tcp"];
 
 fn picture(id: &str) -> Option<&'static Picture> {
     PICTURES.iter().find(|p| p.id == id)
@@ -39,6 +39,7 @@ pub fn kind_name(brand: &str) -> &str {
         "postgres" => "PostgreSQL",
         "mysql" => "MySQL",
         "mariadb" => "MariaDB",
+        "mssql" => "SQL Server",
         "mongodb" => "MongoDB",
         "redis" => "Redis",
         "valkey" => "Valkey",
@@ -49,6 +50,9 @@ pub fn kind_name(brand: &str) -> &str {
         "r2" => "Cloudflare R2",
         "b2" => "Backblaze B2",
         "spaces" => "DigitalOcean Spaces",
+        "linode" => "Linode Object Storage",
+        "hetzner" => "Hetzner Object Storage",
+        "gcs" => "Google Cloud Storage",
         "minio" => "MinIO",
         "silo" => "Silo",
         "tcp" => "Port",

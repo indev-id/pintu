@@ -50,13 +50,16 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 | `media` | Cloudflare R2 | Cici or Anna |
 | `backups` | Backblaze B2 | Cici and an admin, both. Only for Backend and Finance |
 | `assets` | DigitalOcean Spaces | Nobody has to |
+| `uploads` | Linode | Cici or Anna |
+| `archive` | Hetzner, through the agent | Cici and an admin, both |
+| `analytics` | Google Cloud Storage, through the agent | `read`: nobody has to. `write`: Cici or Anna |
 | `photos` | Silo | `read`: nobody has to. `write`: Cici or Anna |
 | `web-1` | Linux server, recorded | `deploy`: an admin. `ops`: Cici and an admin |
 | `shop-dev` | Kubernetes, to try things | A manager of the workspace, which is Eko |
 | `shop-prod` | Kubernetes, production | `view`: a manager, which is Cici. `edit`: a manager, then an admin |
 | `shop-logs` | Log files | Nobody has to |
 | `mailbox` | Any port | An admin |
-| `reports-db`, `office-logs` | Not connected: the machine in the office is off | |
+| `reports-db`, `crm-db`, `office-logs` | PostgreSQL, SQL Server and logs. Not connected: the machine in the office is off | |
 | `legacy-db` | Its password was changed, so an account stays behind | |
 | `old-cache` | Not guarded anymore | |
 
@@ -81,7 +84,8 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
 7. As Budi, choose **Connect** on `photos`, then **Make a key now**. Paste it into Cyberduck or another program for S3, or open
    **For the AWS command line** and paste that into a terminal. `photos` is in a real
    [Silo](https://github.com/pgsty/silo), which carries on MinIO, at http://localhost:3929.
-   The other four buckets are made up: [cloud.py](cloud.py) stands in for Amazon, Cloudflare, Backblaze and DigitalOcean at
+   `archive` and `analytics` are in there too, and stand for buckets at Hetzner and Google. Those open with `pintu connect`.
+   The other five are made up: [cloud.py](cloud.py) stands in for Amazon, Cloudflare, Backblaze, DigitalOcean and Linode at
    http://localhost:3928, and forgets everything when it stops.
 8. With `kubectl` on your computer, run `target/debug/pintu connect shop-dev --level edit -- kubectl get deployments,pods` as Budi. Your own kubeconfig
    stays as it is. It is a real Kubernetes, but without a machine, so the pods wait forever.

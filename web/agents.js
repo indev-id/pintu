@@ -9,6 +9,7 @@ import { each, byProvider } from './pick.js';
 // ------------------------------------------------------------------ what an agent can guard
 /** Quoted, when a database needs that. */
 const pg = (s) => (/^[a-z_][a-z0-9_]*$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`);
+const ms = (s) => `[${s.replace(/]/g, ']]')}]`;
 const my = (s) => (/^[a-z_][a-z0-9_]*$/i.test(s) ? s : `\`${s.replace(/`/g, '``')}\``);
 const ONE = 'Each person gets an account of their own, for read, write or schema.';
 const ALL = ['read', 'write', 'schema'];
@@ -57,6 +58,14 @@ echo "$PASSWORD" | mc admin user add files ${name}
 mc admin policy attach files ${name} --user ${name}
 echo "User: ${name}   Password: $PASSWORD"`;
 };
+const gcsSetup = (v) => {
+  const bucket = bucketOf(v);
+  return `AGENT=pintu-agent@$(gcloud config get-value project).iam.gserviceaccount.com
+gcloud iam service-accounts create pintu-agent
+gcloud storage buckets add-iam-policy-binding gs://${bucket} \\
+  --member "serviceAccount:$AGENT" --role roles/storage.objectAdmin
+gcloud storage hmac create "$AGENT"`;
+};
 const OWN = 'https://files.example.com:9000';
 const own = (key, name) => ({
   key, kind: 's3', name, group: 'Files', text: KEYS, sample: 'invoices', levels: ['read', 'write'],
@@ -69,9 +78,11 @@ const bucketOf = (v) => (/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(v.bucket) ? v
 const maker = (v) => `agent-${bucketOf(v)}`.slice(0, 64);
 const edge = (v) => `pintu-${bucketOf(v)}`;
 /** What storage needs to know: [name, label, placeholder, hint, may be left out]. */
-const BUCKET = ['bucket', 'Bucket', 'For example: acme-invoices', 'Only its name, without s3://.'];
+const BUCKET = ['bucket', 'Bucket', 'For example: acme-invoices', 'Only its name, without s3:// or gs://.'];
 const FOLDER = ['folder', 'Folder', 'For example: 2026/north/', 'The rest of the bucket then stays closed. With a / at the end.', true];
 const KEYS = 'Each person gets a key of their own for one bucket, which is deleted afterwards.';
+const THROUGH = 'People go through the agent, which keeps the key and opens only this bucket.';
+const tries = (what) => () => `It asks for ${what}. What you paste stays on that machine: pintu never sees it. Then it looks into the bucket once, to see that the key works.`;
 const FILES = { read: ['Read', 'List and download files'], write: ['Write', 'Also upload, replace and delete files'] };
 /** What the agent needs in a cluster: a place for the accounts that it makes, and the roles that say what it may give. */
 const clusterBase = `apiVersion: v1
@@ -143,6 +154,7 @@ const sqlUrl = (scheme, port, db) => (v) => `${scheme}://pintu_admin:PASSWORD@${
  *   account what pintu needs inside of it         url    what to paste when the agent asks for the address
  *           first: [title, command], for one that asks for something, because a paste would not survive that
  *   needs   more fields, which go into the command under the same names      secret   what the agent asks for
+ *   ready  what to do at the provider, when it isn't a command      made   what that step is called
  *   means  what each level means, when it isn't about data                  inside   for an agent in the cluster itself
  */
 const PROVIDERS = [
@@ -159,6 +171,17 @@ ALTER DEFAULT PRIVILEGES FOR ROLE THE_OWNER_OF_YOUR_TABLES IN SCHEMA public GRAN
 ALTER DEFAULT PRIVILEGES FOR ROLE THE_OWNER_OF_YOUR_TABLES IN SCHEMA public GRANT ALL ON SEQUENCES TO pintu_admin WITH GRANT OPTION;${v.levels.includes('schema') ? '\nGRANT THE_OWNER_OF_YOUR_TABLES TO pintu_admin WITH ADMIN OPTION;  -- for the level schema' : ''}` } },
   { key: 'mysql', name: 'MySQL', group: 'Databases', text: ONE, words: 'sql rds aurora relational percona', sample: 'shop-db', port: 3306, db: 'shop', levels: ALL, url: sqlUrl('mysql', 3306, 'shop'), account: mysql(false) },
   { key: 'mariadb', kind: 'mysql', name: 'MariaDB', group: 'Databases', text: ONE, words: 'sql mysql relational', sample: 'shop-db', port: 3306, db: 'shop', levels: ALL, url: sqlUrl('mysql', 3306, 'shop'), account: mysql(true) },
+  { key: 'mssql', name: 'SQL Server', group: 'Databases', text: 'Each person gets a login of their own, for one database.', words: 'sql microsoft mssql azure relational tsql', sample: 'billing-db', port: 1433, db: 'billing', levels: ALL, url: sqlUrl('mssql', 1433, 'billing'),
+    account: { lang: 'sql', where: 'Run this as an admin of the server, in sqlcmd or Management Studio.', code: (v) => { const all = v.levels.includes('schema'); return `USE master;
+CREATE LOGIN pintu_admin WITH PASSWORD = 'CHOOSE-A-PASSWORD';
+GRANT ALTER ANY LOGIN TO pintu_admin;
+GRANT ALTER ANY CONNECTION, VIEW SERVER STATE TO pintu_admin;  -- to end open connections
+GO
+USE ${ms(v.db || 'billing')};
+CREATE USER pintu_admin FOR LOGIN pintu_admin;
+GRANT ALTER ANY USER TO pintu_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE TO pintu_admin WITH GRANT OPTION;${all ? '\n-- For the level schema. Repeat the last line for each other schema:\nGRANT REFERENCES, CREATE TABLE, CREATE VIEW TO pintu_admin WITH GRANT OPTION;\nGRANT ALTER ON SCHEMA::dbo TO pintu_admin WITH GRANT OPTION;' : ''}
+GO`; } } },
   { key: 'mongodb', name: 'MongoDB', group: 'Databases', text: 'Each person gets a user of their own in one database.', words: 'nosql document mongo', sample: 'catalog', port: 27017, db: 'catalog', levels: ALL, url: (v) => `mongodb://pintu_admin:PASSWORD@${at(v, 27017)}/${encodeURIComponent(v.db || 'catalog')}?authSource=admin`,
     account: { lang: 'js', where: 'Run this in mongosh, signed in as an admin.', code: () => `use admin
 db.createUser({
@@ -188,6 +211,15 @@ db.createUser({
   { key: 'spaces', kind: 's3', name: 'DigitalOcean Spaces', group: 'Files', text: KEYS, words: 's3 bucket storage object files', sample: 'assets', levels: ['read', 'write'],
     needs: [BUCKET, ['region', 'Region', 'For example: fra1']], secret: 'the token',
     ready: 'In the DigitalOcean control panel, open API, Tokens, and generate a token with custom scopes. Choose only spaces_key, with read, create, create_credentials and delete. Keys of DigitalOcean have no end of their own, so the agent has to be running to remove them in time.' },
+  { key: 'linode', kind: 's3', name: 'Linode Object Storage', group: 'Files', text: KEYS, words: 's3 akamai bucket storage object files', sample: 'uploads', levels: ['read', 'write'],
+    needs: [BUCKET, ['region', 'Region', 'For example: nl-ams', 'As it is called next to the bucket in Cloud Manager.']], secret: 'the token',
+    ready: 'In Cloud Manager, open your name, API Tokens, and create a personal access token with Read/Write for Object Storage and No Access for everything else. Keys of Linode have no end of their own, so the agent has to be running to remove them in time.' },
+  { key: 'gcs', kind: 's3', name: 'Google Cloud Storage', group: 'Files', text: THROUGH, words: 's3 gcp gcs google bucket storage object files', sample: 'reports', levels: ['read', 'write'],
+    needs: [BUCKET, FOLDER], how: tries('the access key and its secret'),
+    account: { lang: 'bash', where: 'Run this in Cloud Shell, in the project of the bucket. It makes a service account that can only open this bucket. The last line shows its key once, for the next step.', code: gcsSetup } },
+  { key: 'hetzner', kind: 's3', name: 'Hetzner Object Storage', group: 'Files', text: THROUGH, words: 's3 bucket storage object files', sample: 'backups', levels: ['read', 'write'],
+    needs: [BUCKET, ['region', 'Location', 'For example: fsn1', 'fsn1, nbg1 or hel1.'], FOLDER], how: tries('the access key and the secret key'), made: 'Make a key for the agent at Hetzner',
+    ready: 'In the Hetzner console, open the project, then Security, S3 credentials, and generate credentials. They are shown only once. They open every bucket of that project, but the agent lets people only into this one.' },
   { ...own('minio', 'MinIO'), words: 's3 bucket storage object files self hosted own server' },
   { ...own('silo', 'Silo'), words: 's3 bucket storage object files self hosted own server minio' },
   { key: 'tcp', name: 'Any other port', group: 'Everything else', text: 'Opens the way to a program, like Grafana or an admin page.', words: 'tcp port web grafana http tunnel', sample: 'grafana' },
@@ -433,7 +465,7 @@ export async function viewGuardKind({ root, params }) {
     const address = v.way === 'docker' ? [`For example: db:${p.port}`, 'In Docker this is the name of the container.'] : v.way === 'kubernetes' ? [`For example: db.shop:${p.port}`, 'In a cluster this is the service and its namespace.'] : [`127.0.0.1:${p.port}`, 'As the agent reaches it.'];
     return html`${input('host', opt('Address'), ...address)}${p.db ? input('db', 'Database', `For example: ${p.db}`) : ''}`;
   };
-  const words = (l) => (p.means ? p.means[l] : p.needs ? FILES[l] : l === 'schema' && p.key === 'mongodb' ? [LEVELS[l][0], 'Also make and change collections'] : LEVELS[l]);
+  const words = (l) => (p.means ? p.means[l] : p.needs ? FILES[l] : l === 'schema' && p.key === 'mongodb' ? [LEVELS[l][0], 'Also make and change collections'] : l === 'schema' && p.key === 'mssql' ? [LEVELS[l][0], 'Also change tables, procedures and triggers. Close to owning the server'] : LEVELS[l]);
   const levelTick = (l) => html`<label><input type="checkbox" name="levels" value="${l}" ${raw(v.levels.includes(l) ? 'checked' : '')}><span><b>${words(l)[0]}</b><small>${words(l)[1]}</small></span></label>`;
   const describe = (agents) => html`<div class="stack" data-kept><div class="form-r">${input('name', 'Name', `For example: ${p.sample}`, 'People see this and type it, so keep it short.', 48)}${which(agents)}${special()}
       ${input('note', opt('Note for people'), 'For example: orders and payments of the shop', '', 200)}</div>
@@ -455,7 +487,7 @@ export async function viewGuardKind({ root, params }) {
     const account = p.account && { ...p.account, ...(v.way === 'kubernetes' ? p.account.inside : null) };
     if (account) steps.push(p.needs ? [account.title || `Make a key for the agent at ${p.name}`, account.where, html`${account.first ? codeBlock(account.first[1](v), account.lang, { title: account.first[0] }) : ''}${codeBlock(account.code(v), account.lang, { title: account.first ? 'Then make the user' : 'On the command line' })}`]
       : [`Make an account for pintu in ${p.name}`, `${account.where} Choose a long password of letters and digits, and keep it for the next step.`, codeBlock(account.code(v), account.lang, { title: `In ${p.name}` })]);
-    if (p.ready) steps.push([p.needs ? `Make a token for the agent at ${p.name}` : 'Have its password at hand', p.ready, '']);
+    if (p.ready) steps.push([p.needs ? p.made || `Make a token for the agent at ${p.name}` : 'Have its password at hand', p.ready, '']);
     const how = p.how ? p.how(v.way === 'kubernetes') : p.needs ? `It asks for ${p.secret}. What you paste stays on that machine: pintu never sees it. Then it makes a key, uses it once and removes it, to see that everything works.` : p.url ? 'It asks for the address, which you paste with the real password in it. The password stays on that machine: pintu never sees it.' : 'It tries whether it works before it adds it.';
     steps.push(['Tell the agent', how, tell(machine)]);
     if (p.key === 'ssh') steps.push(['Let the server accept pintu', 'sshd then trusts the short certificates of this agent. Your own keys keep working.', trust(machine)]);

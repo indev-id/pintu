@@ -12,6 +12,8 @@ pub struct Entry {
     pub access: i64,
     pub resource: String,
     pub account: String,
+    #[serde(default)]
+    pub level: String,
     /// 0: it is over, and only has to be removed.
     pub expires_at: i64,
     /// The id of its key, where the agent may choose one.
@@ -90,7 +92,7 @@ mod tests {
     fn a_disk_that_fails_makes_it_forget_nothing() {
         let dir = std::env::temp_dir().join(format!("pintu-journal-{}", pintu_core::random_token()));
         std::fs::create_dir_all(&dir).unwrap();
-        let entry = |access| Entry { access, resource: "db".into(), account: format!("pintu_a_read_{access}"), expires_at: 5, key: String::new(), place: None, visitor: None };
+        let entry = |access| Entry { access, resource: "db".into(), account: format!("pintu_a_read_{access}"), level: "read".into(), expires_at: 5, key: String::new(), place: None, visitor: None };
         let mut j = Journal::open(dir.join("accounts.json")).unwrap();
         j.add(entry(1)).unwrap();
         // The folder is gone, and a file is in its place: nothing can be written anymore.

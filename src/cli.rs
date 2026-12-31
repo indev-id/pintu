@@ -422,6 +422,11 @@ async fn request(resource: String, level: Option<String>, time: Option<String>, 
 
 /// The grant to use: number, level, resource, kind.
 async fn grant(c: &Client, resource: &str, level: Option<&str>, kind: Option<&str>) -> Result<(i64, String, String, String)> {
+    let (g, level, name, kind, _) = grant_of(c, resource, level, kind).await?;
+    Ok((g, level, name, kind))
+}
+/// The same, and what it is exactly: a kind like s3 has many brands.
+async fn grant_of(c: &Client, resource: &str, level: Option<&str>, kind: Option<&str>) -> Result<(i64, String, String, String, String)> {
     let all = c.get("/resources").await?;
     let r = list(&all).iter().find(|r| text(r, "name").eq_ignore_ascii_case(resource) && r["gone"] != true).with_context(|| format!("there is no {resource} here. See: pintu list"))?;
     let (name, is) = (text(r, "name"), text(r, "kind"));
@@ -441,7 +446,7 @@ async fn grant(c: &Client, resource: &str, level: Option<&str>, kind: Option<&st
     }
     // The one that lasts longest.
     let g = fits.iter().max_by_key(|g| g["expires_at"].as_i64().unwrap_or(i64::MAX)).context("no access")?;
-    Ok((g["id"].as_i64().unwrap_or(0), text(g, "level").into(), name.into(), is.into()))
+    Ok((g["id"].as_i64().unwrap_or(0), text(g, "level").into(), name.into(), is.into(), text(r, "brand").into()))
 }
 
 /// Give the access back right away instead of letting it run out.
@@ -494,6 +499,8 @@ fn address(kind: &str, port: u16, user: &str, pass: &str, db: &str) -> String {
     match kind {
         "postgres" => format!("postgresql://{at}/{db}"),
         "mysql" => format!("mysql://{at}/{db}"),
+        // The certificate is made for the name of the server, and not for this computer. Up to there it is the tunnel that is locked.
+        "mssql" => format!("sqlserver://{at}?database={db}&encrypt=true&trustServerCertificate=true"),
         "mongodb" => format!("mongodb://{at}/{db}?authSource={db}&directConnection=true"),
         "redis" => format!("redis://{at}"),
         "kubernetes" => format!("https://127.0.0.1:{port}"),
@@ -518,12 +525,14 @@ fn trouble(why: String) {
     eprintln!("pintu: {}", plain(&why));
 }
 
-/// A key for a bucket. There is no tunnel, because people reach the provider by themselves.
-async fn storage(c: Client, (g, level, name, kind): (i64, String, String, String), as_json: bool, run: Vec<String>) -> Result<i32> {
+/// A key for a bucket. Mostly people reach the provider by themselves, and there is no tunnel. With `local` they go through
+/// the agent instead, and the address is on this computer.
+async fn storage(c: Client, (g, level, name, kind): (i64, String, String, String), local: Option<TcpListener>, as_json: bool, run: Vec<String>) -> Result<i32> {
+    let here = local.as_ref().map(|l| l.local_addr()).transpose()?.map(|a| format!("http://{a}"));
     let a = confirmed(&c, |c| async move { c.start(g, "").await }).await?;
     let id = a["id"].as_i64().context("the server gave a strange answer")?;
     let cr = &a["credentials"];
-    let (key, secret, endpoint, region, bucket, folder) = (text(cr, "access_key"), text(cr, "password"), text(cr, "endpoint"), text(cr, "region"), text(cr, "database"), text(cr, "folder"));
+    let (key, secret, endpoint, region, bucket, folder) = (text(cr, "access_key"), text(cr, "password"), here.as_deref().unwrap_or(text(cr, "endpoint")), text(cr, "region"), text(cr, "database"), text(cr, "folder"));
     let url = format!("s3://{bucket}/{folder}");
     let end = a["expires_at"].as_i64().unwrap_or(0);
     let stopped = crate::stopped(run.is_empty());
@@ -534,6 +543,13 @@ async fn storage(c: Client, (g, level, name, kind): (i64, String, String, String
             cmd.args(run[1..].iter().map(fill)).env("PINTU_URL", &url).env("PINTU_BUCKET", bucket).env("PINTU_FOLDER", folder);
             // What the programs of AWS and many others read by themselves.
             cmd.env("AWS_ACCESS_KEY_ID", key).env("AWS_SECRET_ACCESS_KEY", secret).env("AWS_REGION", region).env("AWS_DEFAULT_REGION", region).env("AWS_ENDPOINT_URL_S3", endpoint);
+            if here.is_some() {
+                // The files are at this computer, and not behind the proxy of the office.
+                for name in ["NO_PROXY", "no_proxy"] {
+                    let now = std::env::var(name).unwrap_or_default();
+                    cmd.env(name, if now.is_empty() { "127.0.0.1".into() } else { format!("{now},127.0.0.1") });
+                }
+            }
             // These would win over the key.
             for other in ["AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ENDPOINT_URL"] {
                 cmd.env_remove(other);
@@ -549,14 +565,24 @@ async fn storage(c: Client, (g, level, name, kind): (i64, String, String, String
                     tell!("  {k:<12}{v}");
                 }
             }
-            tell!("\nLeave this open while you work. Ctrl-C ends the access and deletes the key.\nTo run one command with it: pintu connect {name} -- aws s3 ls {url}");
+            if here.is_some() {
+                tell!("\nThe endpoint is on this computer, so the key works nowhere else. If a program asks, choose path style.");
+            }
+            tell!("\nLeave this open while you work. Ctrl-C ends the access and the key.\nTo run one command with it: pintu connect {name} -- aws s3 ls {url}");
         }
         tokio::time::sleep(Duration::from_millis((end - now_ms()).max(0) as u64)).await;
         eprintln!("Your time is over.");
         Ok(0)
     };
+    let tunnel = async {
+        match local {
+            Some(l) => c.tunnel(id, l, trouble).await.map(|_| 0),
+            None => std::future::pending().await,
+        }
+    };
     let r = tokio::select! {
         r = work => r,
+        r = tunnel => r,
         r = gone(&c, id) => { eprintln!("pintu: {r}"); Ok(1) }
         _ = stopped => Ok(0),
     };
@@ -619,10 +645,12 @@ impl Drop for Kubefile {
 
 async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_json: bool, run: Vec<String>) -> Result<i32> {
     let c = Client::saved()?;
-    let (g, level, name, kind) = grant(&c, &resource, level.as_deref(), None).await?;
+    let (g, level, name, kind, brand) = grant_of(&c, &resource, level.as_deref(), None).await?;
     if kind == "s3" {
-        ensure!(port.is_none(), "a bucket needs no port. Leave --port out");
-        return storage(c, (g, level, name, kind), as_json, run).await;
+        let through = pintu_core::proto::Kind::THROUGH_AGENT.contains(&brand.as_str());
+        ensure!(through || port.is_none(), "this bucket needs no port. Leave --port out");
+        let local = if through { Some(listen(port, 9000).await?) } else { None };
+        return storage(c, (g, level, name, kind), local, as_json, run).await;
     }
     let usual = pintu_core::proto::Kind::parse(&kind).map(|k| k.port()).unwrap_or(0);
     // First the port, so a one-time code isn't spent on something that can't work.
@@ -658,6 +686,9 @@ async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_
             if kind == "postgres" {
                 cmd.env("PGHOST", "127.0.0.1").env("PGPORT", port.to_string()).env("PGUSER", user).env("PGPASSWORD", pass).env("PGDATABASE", db);
             }
+            if kind == "mssql" {
+                cmd.env("SQLCMDSERVER", format!("tcp:127.0.0.1,{port}")).env("SQLCMDUSER", user).env("SQLCMDPASSWORD", pass).env("SQLCMDDBNAME", db);
+            }
             if let Some(k) = &kube {
                 cmd.env("KUBECONFIG", &k.path);
             }
@@ -679,7 +710,11 @@ async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_
                     tell!("  {k:<10}{v}");
                 }
             }
-            tell!("\n  {url}\n\nLeave this open while you work. Ctrl-C ends the access.");
+            tell!("\n  {url}\n");
+            if kind == "mssql" {
+                tell!("Turn on \"Trust server certificate\" in your program: the address is this computer, and not the name in the certificate.");
+            }
+            tell!("Leave this open while you work. Ctrl-C ends the access.");
         }
         tokio::time::sleep(Duration::from_millis((end - now_ms()).max(0) as u64)).await;
         eprintln!("Your time is over.");

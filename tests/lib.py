@@ -68,6 +68,21 @@ def container(name, image, port, *args, env=(), cmd=()):
     return full, here
 
 
+def certificates(folder, **hosts):
+    """An authority of our own in ca.pem, and for each name a certificate that it signed for that address."""
+    folder.mkdir()
+
+    def openssl(*a):
+        subprocess.run(["openssl", *a], check=True, capture_output=True, cwd=folder)
+
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=test-ca", "-addext", "basicConstraints=critical,CA:TRUE")
+    for name, host in hosts.items():
+        (folder / f"{name}.ext").write_text(f"subjectAltName=IP:{host}\nbasicConstraints=CA:FALSE\n")
+        openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN={name}")
+        openssl("x509", "-req", "-in", f"{name}.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", f"{name}.ext", "-out", f"{name}.pem")
+        (folder / f"{name}.both").write_text((folder / f"{name}.key").read_text() + (folder / f"{name}.pem").read_text())
+
+
 class Database:
     """The database file is encrypted, so whoever looks into it goes through pintu. Everything counts once it is closed."""
 

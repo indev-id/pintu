@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+SQL Server, and files at Linode, Hetzner and Google.
+
+**Upgrade the server before the agents**: a server of 0.3.0 doesn't know SQL Server, and an agent that guards one can't connect to it. For buckets at Hetzner and Google, people need the new command line too.
+
+- SQL Server: each use gets a login of its own for one database, with `read`, `write` or `schema`. Give `schema` only to people you trust with the whole server: the [docs](https://github.com/indev-id/pintu/blob/main/docs/agent.md#sql-server) say why
+- Files in Linode Object Storage, with a key for one bucket that is deleted afterwards
+- Files at Hetzner and in Google Cloud Storage. People go through the agent, which keeps the key: `pintu connect` opens an address on their computer. It ends at once, also in the middle of a download, and the log of the agent says who touched which file
+
+SQL Server was tested with a real one, version 2022. **Linode, Hetzner and Google were not tried with a real account yet**, only with programs that stand in for them. Start with a bucket that doesn't matter.
+
 ## 0.3.0
 
 Workspaces, Kubernetes, AI assistants over MCP, a new look for members, and an encrypted database.

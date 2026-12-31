@@ -11,6 +11,7 @@ use super::requests::{self, Find, New};
 use super::tokens::{Assistant, Rights};
 use super::{mail, resources, AppState};
 use axum::extract::{Path, Query, State};
+use pintu_core::proto::Kind;
 use pintu_core::{fmt_minutes, now_ms, parse_minutes};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -308,11 +309,12 @@ fn in_use(a: &Value) -> Value {
 }
 
 /// How the person gets in, once they may.
-fn connect(app: &AppState, kind: &str, level: &str, name: &str, several: bool, direct: bool, code: bool) -> Value {
+fn connect(app: &AppState, (kind, brand): (&str, &str), level: &str, name: &str, several: bool, direct: bool, code: bool) -> Value {
     let command = grants::command(kind, level, name) + if several && !matches!(kind, "ssh" | "logs") { format!(" --level {level}") } else { String::new() }.as_str();
     let what = match kind {
         "ssh" => "It opens a terminal on the server.",
         "logs" => "It follows the lines.",
+        "s3" if Kind::THROUGH_AGENT.contains(&brand) => "It opens an address on their computer and shows a key for any S3 program. They work until the command is stopped.",
         "s3" => "It shows a key for any S3 program, which works until they stop the command.",
         "kubernetes" => "It writes a kubeconfig for kubectl, Lens and others, which works until they stop the command.",
         _ => "It opens a port on their computer and shows the user and password for any database program. They work until the command is stopped.",
@@ -439,7 +441,7 @@ async fn get_resource(app: &AppState, u: &User, args: Value) -> ApiResult<Value>
         .iter()
         .map(|g| {
             let level = text(g, "level");
-            let mut v = connect(app, text(&r, "kind"), level, text(&r, "name"), grants.len() > 1, text(&r, "kind") == "s3" || !text(&r, "direct").is_empty(), who[level]["otp"] == true);
+            let mut v = connect(app, (text(&r, "kind"), text(&r, "brand")), level, text(&r, "name"), grants.len() > 1, (text(&r, "kind") == "s3" && !Kind::THROUGH_AGENT.contains(&text(&r, "brand"))) || !text(&r, "direct").is_empty(), who[level]["otp"] == true);
             (v["level"], v["until"]) = (json!(level), until(&g["expires_at"]));
             v
         })

@@ -33,6 +33,7 @@ To start a program with it:
 pintu connect orders-db -- psql
 pintu connect shop-db -- mysql -h 127.0.0.1 -P {port} -u {user} {database}
 pintu connect cache -- redis-cli -p {port} --user {user}
+pintu connect billing-db -- sqlcmd -C                         # SQL Server. -C trusts the certificate behind the tunnel
 ```
 
 These find the password in their environment. `{url}` and `{password}` work too, but then everyone on the same computer
@@ -62,6 +63,9 @@ pintu connect invoices -- aws s3 cp report.pdf {url}
 
 For a bucket, this shows an access key, a secret key, the endpoint, the region and the bucket, for Cyberduck, rclone or any other program
 that knows S3. There is no tunnel: you reach the provider directly. The key is deleted when you press Ctrl-C.
+
+Buckets at Hetzner and Google are different: they open at an address on your own computer, like a database, and the key only works there while
+the command runs. `--port` chooses the port. If your program asks, choose path style.
 
 A program that you start this way finds the key where the aws command looks for it (`AWS_ACCESS_KEY_ID` and so on), and `PINTU_URL`,
 `PINTU_BUCKET` and `PINTU_FOLDER`. `{url}` is the bucket with its folder, like `s3://acme-invoices/2026/`.
