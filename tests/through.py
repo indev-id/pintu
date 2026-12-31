@@ -229,7 +229,13 @@ def breaking():
     s, b, h = ask(w.c, "PUT", "/photos/2026/north/c.txt", body=b"c", headers={"x-amz-copy-source": "/photos/2026/north/a.txt"}, sign=["host", "x-amz-content-sha256", "x-amz-date"])
     ok("nor by adding something that wasn't signed", s == 403 and b"signed too" in b, (s, b))
     day = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    bomb = lambda n: plain(host, "GET", "/photos", {"host": host, "x-amz-date": day, "x-amz-content-sha256": EMPTY, "x": "a" * n, "authorization": f"AWS4-HMAC-SHA256 Credential={c['access_key']}/{day[:8]}/r/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;{'x;' * (n // 2)}, Signature=0"})[0]
+
+    def bomb(n):
+        try:
+            return plain(host, "GET", "/photos", {"host": host, "x-amz-date": day, "x-amz-content-sha256": EMPTY, "x": "a" * n, "authorization": f"AWS4-HMAC-SHA256 Credential={c['access_key']}/{day[:8]}/r/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;{'x;' * (n // 2)}, Signature=0"})[0]
+        except ConnectionError:
+            return 431  # It hangs up before all of it is there, and on Linux that can be all one sees.
+
     got, t = [bomb(20_000), bomb(150_000)], time.time()
     ok("nor can a small request fill the memory", got[0] == 403 and got[1] == 431 and ask(c, "HEAD", "/photos")[0] == 200 and time.time() - t < 5, got)
     ok("nor by asking for something else than was signed", ask(c, "GET", "/photos/2026/north/a.txt", raw="/photos/2026/south/a.txt")[0] == 403)
