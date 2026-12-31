@@ -24,7 +24,7 @@ pintu makes an account for just that person and just that time. Afterwards the a
 
 <p align="center"><sub>The real app, a real email and a real PostgreSQL. The waiting is cut, and the chat is drawn.</sub></p>
 
-- **Nobody keeps a password**: every use gets its own account, with a name that says who it is, like `pintu_budi_read_236`
+- **Nobody keeps a password**: every use gets its own account, with a name that says who it is, like `pintu_budi_read_263`
 - **The right people say yes**: one person or several, with "or" and "and", in up to five levels
 - **Approve from anywhere**: approvers get a code by Slack or email and tell it to the person who asked. They never have
   to open pintu
