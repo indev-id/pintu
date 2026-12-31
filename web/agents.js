@@ -15,7 +15,7 @@ const ALL = ['read', 'write', 'schema'];
 const LEVELS = { read: ['Read', 'Look at the data, change nothing'], write: ['Write', 'Also add, change and delete data'], schema: ['Schema', 'Also make and change tables'] };
 /** What the agent may do at AWS: make users under /pintu/ that can never do more than the boundary, and remove them again. */
 const awsSetup = (v) => {
-  const id = v.account || '123456789012', bucket = v.bucket || 'acme-invoices', users = `arn:aws:iam::${id}:user/pintu`;
+  const id = /^\d{12}$/.test(v.account) ? v.account : '123456789012', bucket = bucketOf(v), users = `arn:aws:iam::${id}:user/pintu`;
   return `aws iam create-policy --policy-name ${edge(v)} --policy-document '{
   "Version": "2012-10-17",
   "Statement": [{
@@ -39,7 +39,7 @@ aws iam create-access-key --user-name ${maker(v)}`;
 };
 /** A user of their own server that may only open this bucket. Whatever keys it makes can't do more either. */
 const ownSetup = (v) => {
-  const bucket = v.bucket || 'acme-invoices', name = maker(v);
+  const bucket = bucketOf(v), name = maker(v);
   return `cat > ${name}.json <<'END'
 {
   "Version": "2012-10-17",
@@ -64,8 +64,10 @@ const own = (key, name) => ({
   account: { title: `Make a user for the agent in ${name}`, lang: 'bash', where: 'Run this where the mc command works, for example inside of its container. The user can only open this bucket, and no key that it makes can do more. The last line shows its password once, for the next step.',
     first: ['Sign in as an admin. It asks for your password', (v) => `mc alias set files ${sh(v.endpoint || OWN)} YOUR-ADMIN`], code: ownSetup },
 });
-const maker = (v) => `agent-${v.bucket || 'acme-invoices'}`.slice(0, 64);
-const edge = (v) => `pintu-${v.bucket || 'acme-invoices'}`;
+/** It goes into commands, so only what can be the name of a bucket. */
+const bucketOf = (v) => (/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(v.bucket) ? v.bucket : 'acme-invoices');
+const maker = (v) => `agent-${bucketOf(v)}`.slice(0, 64);
+const edge = (v) => `pintu-${bucketOf(v)}`;
 /** What storage needs to know: [name, label, placeholder, hint, may be left out]. */
 const BUCKET = ['bucket', 'Bucket', 'For example: acme-invoices', 'Only its name, without s3://.'];
 const FOLDER = ['folder', 'Folder', 'For example: 2026/north/', 'The rest of the bucket then stays closed. With a / at the end.', true];
@@ -251,15 +253,15 @@ function watch(stop, still) {
 /** The commands for that, with a token in them. */
 const inDocker = ({ token, server }, name, net) => {
   const on = sh(net || 'YOUR_DATABASE_NETWORK'), plain = plainHttp(server) ? ' --insecure' : '';
-  return html`${codeBlock(`docker run --rm -it -v pintu-agent:/data --network ${on} \\\n  indevid/pintu agent join ${server} --name ${sh(name || 'docker-1')}${plain}`, 'bash', { title: '1. Connect it to this pintu. It asks for the token' })}
+  return html`${codeBlock(`docker run --rm -it -v pintu-agent:/data --network ${on} \\\n  indevid/pintu agent join ${sh(server)} --name ${sh(name || 'docker-1')}${plain}`, 'bash', { title: '1. Connect it to this pintu. It asks for the token' })}
     ${copyLine(token, { label: 'Token', what: 'the token' })}
     ${codeBlock(`docker run -d --name pintu-agent --restart unless-stopped \\\n  --read-only --cap-drop ALL --security-opt no-new-privileges \\\n  -v pintu-agent:/data --network ${on} indevid/pintu agent run`, 'bash', { title: '2. Keep it running' })}`;
 };
 const onMachine = ({ token, server }, name) => {
   // The script brings the address along that is in the settings. Another one has to be said.
   const vars = `${server === S.me.base_url ? '' : `PINTU_URL=${sh(server)} `}${plainHttp(server) ? 'PINTU_INSECURE=1 ' : ''}${name ? `PINTU_NAME=${sh(name)} ` : ''}`;
-  return html`${codeBlock(`curl -fsSL ${server}/install.sh | sudo ${vars}sh -s -- agent ${token}`, 'bash', { title: 'On that machine' })}
-    <details class="adv"><summary>${ic('chevron')}Read the script before you run it</summary><div class="body">${codeBlock(`curl -fsSL ${server}/install.sh -o pintu-install.sh\nless pintu-install.sh\nsudo ${vars}sh pintu-install.sh agent ${token}`, 'bash', { title: 'The same, in three steps' })}</div></details>`;
+  return html`${codeBlock(`curl -fsSL ${sh(`${server}/install.sh`)} | sudo ${vars}sh -s -- agent ${token}`, 'bash', { title: 'On that machine' })}
+    <details class="adv"><summary>${ic('chevron')}Read the script before you run it</summary><div class="body">${codeBlock(`curl -fsSL ${sh(`${server}/install.sh`)} -o pintu-install.sh\nless pintu-install.sh\nsudo ${vars}sh pintu-install.sh agent ${token}`, 'bash', { title: 'The same, in three steps' })}</div></details>`;
 };
 /** The same as one file for a cluster. The agent joins by itself when it starts for the first time. */
 const inCluster = ({ token, server }, name) => {
@@ -318,13 +320,14 @@ const addressNote = (server, way) => {
 /** Where an agent can run: [key, name, a word about it]. */
 const WAYS = [['linux', 'On the machine itself', 'As a service'], ['docker', 'In Docker', 'Next to your containers'], ['kubernetes', 'In Kubernetes', 'For a cluster and what runs in it']];
 
+const goodUrl = (u) => /^https?:\/\/[a-z0-9.:[\]_-]+$/i.test(u);
 export async function viewNew({ root }) {
   const v = { way: 'linux', name: '', net: '', url: bestAddress() };
   let made = null, before = [];
   on(root, 'click', '[data-make]', (_, b) => busy(b, async () => {
     if (v.name && !/^[a-z0-9][a-z0-9._-]{0,47}$/.test(v.name)) { $('[name=name]', root).focus(); throw new Error('Use small letters, digits and - for the name, like prod-1'); }
     v.url = v.url.replace(/\/+$/, '');
-    if (!/^https?:\/\/[^\s/?#]+$/.test(v.url)) { $('[name=url]', root).focus(); throw new Error('The address starts with https:// or http://, like https://pintu.example.com'); }
+    if (!goodUrl(v.url)) { $('[name=url]', root).focus(); throw new Error('The address starts with https:// or http://, like https://pintu.example.com'); }
     before = (await api('/agents')).map((a) => a.id);
     made = await post('/agents/token');
     await stop.now();
@@ -339,6 +342,7 @@ export async function viewNew({ root }) {
     ${docker ? field('Docker network of your databases', html`<input ${attrs({ type: 'text', name: 'net', value: v.net, maxlength: 80, placeholder: 'For example: shop_default', ...plainText })}>`, html`${mono('docker network ls')} shows them.`) : ''}</div>
     <div data-kept>${field(`Address of pintu, as ${cluster ? 'the cluster' : 'that machine'} reaches it`, html`<input ${attrs({ type: 'text', inputmode: 'url', name: 'url', value: v.url, maxlength: 200, placeholder: 'https://pintu.example.com', required: true, ...plainText })}>`, 'On a private network this can be a name or number that only counts there. It is used in the command, and for everything after it.')}</div><div data-part="about-url">${addressNote(v.url, v.way)}</div>`;
   const install = (docker, cluster) => {
+    if (made && !goodUrl(v.url.replace(/\/+$/, ''))) return note('alert', 'The address starts with https:// or http://, like https://pintu.example.com');
     if (!made) return html`<div><button type="button" class="btn primary" data-make>Make the command</button></div>`;
     const more = docker || cluster ? '' : html`<ul class="does">${DOES.map((t) => html`<li>${ic('check')}<span>${t}</span></li>`)}</ul>
       <p class="hint">Without systemd, the installer tells you what to keep running yourself. For ${machineName(made.platform)} the program comes from this pintu, for other machines from the releases on GitHub.</p>`;

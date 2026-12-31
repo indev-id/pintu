@@ -30,8 +30,12 @@ fn home(r: &Guarded) -> String {
     if !r.home.is_empty() {
         return r.home.clone();
     }
-    let own = if r.url.is_empty() { std::fs::read_to_string(format!("{POD}/namespace")).unwrap_or_default() } else { String::new() };
-    if own.trim().is_empty() { "pintu".into() } else { own.trim().into() }
+    let own = if r.url.is_empty() { own_namespace() } else { String::new() };
+    if own.is_empty() { "pintu".into() } else { own }
+}
+/// Where this agent runs, when that is in a cluster.
+fn own_namespace() -> String {
+    std::fs::read_to_string(format!("{POD}/namespace")).unwrap_or_default().trim().into()
 }
 
 /// host:port of the API. Without a url it is the cluster that this agent runs in.
@@ -67,8 +71,10 @@ pub fn verify(r: &Guarded) -> Result<()> {
     }
     let home = home(r);
     ensure!(valid_namespace(&home), "{}: \"{home}\" can't be a namespace", r.name);
+    // The agent can keep the accounts somewhere else than where it runs itself.
+    let own = own_namespace();
     // Whoever changes things there gets hold of accounts that rule the cluster, or of the agent itself.
-    if let Some(n) = r.namespaces.iter().find(|n| [ALL, "kube-system", home.as_str()].contains(&n.as_str())) {
+    if let Some(n) = r.namespaces.iter().find(|n| [ALL, "kube-system", home.as_str(), own.as_str()].contains(&n.as_str())) {
         let what = if n == ALL { "the whole cluster".into() } else { format!("the namespace {n}") };
         ensure!(r.levels.iter().all(|l| l == "view"), "{}: in {what}, people can only have the level view. With more they could take over everything", r.name);
     }
@@ -88,6 +94,11 @@ pub fn shown(r: &Guarded) -> String {
 /// Where the accounts are, and what they are bound in. All of that is needed to find them again.
 pub fn whereabouts(r: &Guarded) -> String {
     format!("{} in {}", r.namespaces.join(","), home(r))
+}
+/// The other way around: the namespaces, and where the accounts are.
+pub fn told(whereabouts: &str) -> (Vec<String>, &str) {
+    let (list, home) = whereabouts.split_once(" in ").unwrap_or(("", whereabouts));
+    (list.split(',').filter(|n| !n.is_empty()).map(String::from).collect(), home)
 }
 
 /// Names in Kubernetes have no _.
@@ -138,7 +149,11 @@ impl Api {
         if let Some(b) = body {
             q = q.json(&b);
         }
-        let a = q.send().await.map_err(|e| anyhow!("can't reach the cluster at {}: {}", self.at, reason(&e)))?;
+        let a = q.send().await.map_err(|e| {
+            let why = format!("can't reach the cluster at {}: {}", self.at, reason(&e));
+            // It may still do it later, and whoever cleans up has to know that.
+            if e.is_timeout() { anyhow!(e.without_url()).context(why) } else { anyhow!(why) }
+        })?;
         let status = a.status();
         let v: Value = serde_json::from_str(&a.text().await.map_err(|e| anyhow!(e.without_url()))?).unwrap_or_default();
         if status.is_success() {
@@ -212,7 +227,10 @@ fn seconds(left_ms: i64) -> i64 {
 
 pub async fn create(r: &Guarded, s: &Start, account: &str, c: &mut Credentials) -> Result<()> {
     let (k, name) = (Api::new(r)?, dashed(account));
-    k.post(&k.accounts(), k.account(&name, &s.email)).await?;
+    match k.call(Method::POST, &k.accounts(), Some(k.account(&name, &s.email))).await? {
+        Err(x) if x.status == StatusCode::CONFLICT => return Err(super::guard::Taken(name).into()),
+        a => a.map_err(Refused::error)?,
+    };
     for n in &r.namespaces {
         k.post(&bindings(n), k.binding(n, &name, &s.level, &s.email)).await.with_context(|| n.clone())?;
     }

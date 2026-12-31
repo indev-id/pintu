@@ -81,7 +81,7 @@ const countDown = () => $$('[data-next]').forEach((n) => {
 setInterval(countDown, 1000);
 const DOING = [[/^POST \/requests/, 'approve this request'], [/^POST \/grants/, 'give someone access'], [/^POST \/access/, 'open this access'], [/^POST \/agents/, 'add an agent'], [/^DELETE \/agents/, 'remove this agent'], [/ \/rules/, 'change the approval rules'],
   [/^POST \/workspaces$/, 'make a workspace'], [/^DELETE \/workspaces\/\d+$/, 'remove this workspace'], [/ \/workspaces\/\d+\/members/, 'change who is in this workspace'], [/ \/workspaces/, 'change this workspace'], [/ \/teams/, 'change the teams'], [/^POST \/invites/, 'invite someone'],
-  [/ \/users\/\d+\/reset/, 'reset this sign-in'], [/^DELETE \/users/, 'remove this person'], [/ \/users/, 'change this role'], [/ \/settings/, 'change the settings'], [/^DELETE \/resources/, 'remove this resource'], [/ \/resources/, 'change who can have this'], [/ \/auth\/2fa/, 'move your authenticator app']];
+  [/ \/users\/\d+\/reset/, 'reset this sign-in'], [/ \/users\/\d+\/confirm/, 'confirm this person'], [/^DELETE \/users/, 'remove this person'], [/ \/users/, 'change this role'], [/ \/settings/, 'change the settings'], [/^DELETE \/resources/, 'remove this resource'], [/ \/resources/, 'change who can have this'], [/ \/auth\/2fa/, 'move your authenticator app']];
 /** Asks for a code and sends the same thing again with it. Stays open until the code is right. */
 function askOtp(what, send) {
   return new Promise((resolve, reject) => {

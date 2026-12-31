@@ -360,9 +360,15 @@ fn ask_cluster(r: &mut Guarded) -> Result<()> {
 fn moved(e: &Entry, now: Option<&Guarded>) -> bool {
     match (&e.place, now.map(Guarded::place)) {
         (_, None | Some(Err(_))) => true,
+        // Another list of namespaces is still the same cluster, and which ones it was is written down.
+        (Some(then), Some(Ok(now))) if then.kind == Kind::Kubernetes => (then.kind, &then.address, k8s::told(&then.database).1) != (now.kind, &now.address, k8s::told(&now.database).1),
         (Some(then), Some(Ok(now))) => *then != now,
         (None, _) => false,
     }
+}
+/// Does `e` reach something that these settings don't offer anymore?
+fn outside(e: &Entry, now: Option<&Guarded>) -> bool {
+    moved(e, now) || matches!((&e.place, now), (Some(p), Some(r)) if p.kind == Kind::Kubernetes && k8s::told(&p.database).0.iter().any(|n| !r.namespaces.contains(n)))
 }
 
 fn split(s: &str) -> Vec<String> {
@@ -442,6 +448,13 @@ async fn run(path: PathBuf, state: PathBuf) -> Result<()> {
         retry: Default::default(),
         out: Default::default(),
     });
+    // The settings can have changed while it was off. What they don't offer anymore ends now.
+    {
+        let (config, mut journal) = (agent.config.read(), agent.journal.lock());
+        for e in journal.all().iter().filter(|e| !moved(e, config.get(&e.resource)) && outside(e, config.get(&e.resource))) {
+            journal.over(e.access);
+        }
+    }
     // Runs by itself: what has expired goes away, also while the server can't be reached.
     tokio::spawn(agent.clone().clean_up());
     tokio::spawn(agent.clone().watch_config());
@@ -571,8 +584,12 @@ impl Agent {
                 Ok(c)
             }
             Err(e) => {
+                if e.is::<guard::Taken>() {
+                    self.journal.lock().remove(s.access)?;
+                    return Err(e);
+                }
                 // It may have been made halfway. After waiting in vain it can even appear later, so then look again.
-                let late = e.downcast_ref::<tokio::time::error::Elapsed>().is_some();
+                let late = guard::is_late(&e);
                 let gone = guard::remove(&r, &account, &key, s.access).await.is_ok();
                 if gone && !late {
                     self.journal.lock().remove(s.access)?;
@@ -621,8 +638,11 @@ impl Agent {
         self.journal.lock().over(e.access);
         if e.place.as_ref().is_none_or(|p| p.kind.has_accounts()) {
             let r = self.config.read().get(&e.resource).cloned();
-            let r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
+            let mut r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
             ensure!(!moved(e, Some(&r)), "{} leads somewhere else now, so its account {} can't be removed. Set it back for a moment", e.resource, e.account);
+            if let Some(p) = e.place.as_ref().filter(|p| p.kind == Kind::Kubernetes) {
+                r.namespaces = k8s::told(&p.database).0;
+            }
             guard::remove(&r, &e.account, &e.key, e.access).await?;
         }
         self.journal.lock().remove(e.access)
@@ -659,7 +679,7 @@ impl Agent {
                 Ok(c) => {
                     let resources = c.public();
                     // What is in use at a place that goes away ends now, while its address is still known.
-                    let going: Vec<Entry> = self.journal.lock().all().into_iter().filter(|e| moved(e, c.get(&e.resource))).collect();
+                    let going: Vec<Entry> = self.journal.lock().all().into_iter().filter(|e| outside(e, c.get(&e.resource))).collect();
                     futures_util::future::join_all(going.iter().map(|e| self.clone().end(e.access))).await;
                     {
                         let mut own = self.config.write();

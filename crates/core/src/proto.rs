@@ -201,15 +201,20 @@ pub enum ToAgent {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum FromAgent {
-    Hello { agent: i64, signature: String, protocol: u32, version: String, resources: Vec<Resource> },
+    Hello { agent: i64, signature: String, protocol: u32, version: String, #[serde(deserialize_with = "known")] resources: Vec<Resource> },
     Started { access: i64, credentials: Option<Credentials>, #[serde(default)] error: String },
     /// The account is gone. With an error it is locked at most, and the agent keeps trying.
     Ended { access: i64, #[serde(default)] error: String },
-    Resources { resources: Vec<Resource> },
+    Resources { #[serde(deserialize_with = "known")] resources: Vec<Resource> },
     /// A connection that was asked for with `Open` can't be made.
     NoStream { token: String, error: String },
     /// Someone is done, and this is what they did. Said again until the server has it.
     Recorded(Recorded),
+}
+
+/// Leaves out what this version has never heard of, so a newer agent still brings the rest.
+fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Resource>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(d)?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /// What an agent signs. The prefix keeps the signature useless for anything else.
@@ -255,6 +260,12 @@ mod tests {
     fn every_kind_and_brand_has_a_name() {
         assert!(Kind::ALL.iter().all(|k| Kind::parse(k.as_str()) == Some(*k)));
         assert!(Kind::BRANDS.iter().all(|b| Kind::parse(b).is_some_and(|k| k.as_str() != *b)));
+    }
+
+    #[test]
+    fn something_new_from_a_newer_agent_is_left_out() {
+        let say = r#"{"t":"resources","resources":[{"name":"db","kind":"postgres","levels":["read"]},{"name":"x","kind":"quantum","levels":["read"]}]}"#;
+        assert!(matches!(serde_json::from_str(say).unwrap(), FromAgent::Resources { resources } if resources.len() == 1 && resources[0].name == "db"));
     }
 
     #[test]

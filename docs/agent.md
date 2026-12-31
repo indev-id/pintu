@@ -129,7 +129,8 @@ kubectl -n pintu exec -it deploy/pintu-agent -- pintu agent add --kind kubernete
   can do nothing there, whatever the server asks for. `pintu agent check` says which line is missing.
 - `--namespaces shop,shop-jobs` takes several. `'*'` is the whole cluster, only with `view`, and wants the role `pintu-agent-view` instead. The
   page shows the line for it.
-- `kube-system` and the namespace of the agent can only be looked at. Whoever changes things in there could take over the cluster, or the accounts of others.
+- `kube-system`, the namespace of the agent and the one with its accounts can only be looked at. Whoever changes things in there could take over the cluster, or the accounts of others.
+- When you take a namespace out of `namespaces`, the accounts that are open there end, also if the agent was off at that moment.
 - Offer the same cluster several times to have separate rules, like `shop-dev` and `shop-prod`.
 - The traffic is encrypted from the person's computer to the cluster itself, so pintu can't read along.
 

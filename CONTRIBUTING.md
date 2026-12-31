@@ -6,7 +6,7 @@ You need Rust, Python 3, Docker, and a C compiler with `make` and Perl for the e
 cargo run -- server --data ./data --dev-assets web    # the web page is read from the folder, so reload to see a change
 cargo test --workspace
 cargo build && python3 tests/people.py                # messages, codes, rules, sign-ins. No Docker
-cargo build && python3 tests/mcp.py                   # AI assistants and their tokens. No Docker
+cargo build && python3 tests/mcp.py                   # MCP and its tokens. No Docker
 cargo build && python3 tests/record.py                # recordings, with a real sshd. No Docker
 cargo build && python3 tests/storage.py               # keys for files, against demo/cloud.py. No Docker
 cargo build && python3 tests/minio.py                 # the same with a real MinIO and Silo

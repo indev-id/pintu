@@ -4,7 +4,7 @@ import { dialog } from './ui.js';
 import { live, changed } from './live.js';
 import { finder } from './list.js';
 import {
-  S, user, isAdmin, mayGiveThis, inSpace, go, page, head, empty, note, table, tabs, kindIcon, kindName, levelTag, who, thing, left, minutes, plural, bytes,
+  S, user, isAdmin, mayGiveThis, staying, inSpace, go, page, head, empty, note, table, tabs, kindIcon, kindName, levelTag, who, thing, left, minutes, plural, bytes,
 } from './common.js';
 import { each, byUser, byResource, userChoice, resourceChoice, levelTiles, timePills, askedTime, endOf, giveIdeas } from './pick.js';
 import { recordingsOf } from './recordings.js';
@@ -85,14 +85,23 @@ async function receivers() {
   for (const w of spaces) for (const m of w.members) if (!m.me) all.set(m.id, { ...m, in: [...(all.get(m.id)?.in || []), w.id] });
   return [...all.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
+/** What they have already, as far as someone may know that. */
+async function given() {
+  if (user().role !== 'member') return api('/grants?scope=all');
+  const lists = await Promise.all(S.me.spaces.filter((w) => w.manage).map((w) => api(`/grants?scope=all&workspace=${w.id}`)));
+  return [...new Map(lists.flat().map((g) => [g.id, g])).values()];
+}
 /** `r` is the resource when that is clear already, `to` the person. Everyone who has to agree by the rule still has to. */
 export async function giveAccess(r = null, to = 0) {
   const admin = user().role === 'admin';
-  const [everyone, all, grants] = await Promise.all([receivers(), r ? [r] : api('/resources'), api('/grants?scope=all')]);
+  const got = await staying(Promise.all([receivers(), r ? [r] : api('/resources'), given()]));
+  if (!got) return;
+  const [everyone, all, grants] = got;
   const fit = (u, x) => admin || x.workspaces.some((w) => u.in.includes(w.id)), things = all.filter(mayGiveThis).sort((a, b) => inSpace(b) - inSpace(a));
   const others = everyone.filter((u) => things.some((x) => fit(u, x))), forThem = (u) => things.filter((x) => fit(u, x));
   if (!things.length) return toast(admin ? 'There is nothing to give yet. Add an agent first.' : 'There is nothing in your workspaces yet', 'err');
   if (!others.length) return toast(admin ? 'Invite someone first. You can only give access to others.' : 'Nobody else is in your workspaces yet', 'err');
+  if (to && !others.some((u) => u.id === to)) return toast(`There is nothing you can give ${everyone.find((u) => u.id === to)?.name || 'them'} yet`, 'err');
   let whom = others.find((u) => u.id === to) || others[0], what = forThem(whom)[0], level = what.levels[0], rules = {};
   const m = dialog({
     title: 'Give access', cls: 'asking', act: 'Give access', foot: html`<small data-then></small>`, banner: raw('<div data-way></div>'),
@@ -115,7 +124,7 @@ export async function giveAccess(r = null, to = 0) {
     $('[data-end-of]', m.el).textContent = endOf(t);
     n.hidden = !has.length;
     n.innerHTML = String(html`<span>${whom.name} already has <b>${has.map((g) => `${g.level}, ${left(g.expires_at).toLowerCase()}`).join(' and ')}</b>. This comes on top of it.</span>`);
-    if (d) put('who', alone ? note('check', html`<b>Your yes is enough.</b> They get it right away, and a message about it.`, 'good') : d.possible ? chain(d.steps) : note('alert', html`<b>Nobody can approve this.</b> The rule needs people who aren't there. An admin has to change it.`));
+    if (d) put('who', alone ? note('check', html`<b>Your yes is enough.</b> They get it right away, and a message about it.`, 'good') : d.possible ? chain(d.steps) : note('alert', whom.unconfirmed || whom.brought_by ? html`<b>Nobody can approve this yet.</b> A manager invited ${whom.name}, so an admin has to confirm them first.` : html`<b>Nobody can approve this.</b> The rule needs people who aren't there. An admin has to change it.`));
     put('then', alone ? '' : 'The rule wants others to agree, so they are asked first.');
     const b = $('.btn.primary', m.el); b.textContent = alone ? 'Give access' : 'Ask the others'; b.disabled = !d || (!alone && !d.possible);
   };

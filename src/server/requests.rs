@@ -256,6 +256,9 @@ pub fn submit(c: &Connection, app: &App, u: &User, whom: Option<i64>, n: New, ou
         return Err(AppError::Conflict(if whom.is_some() { format!("{} already waits for this, as request {id}", person.name) } else { format!("You already asked for this. It waits as request {id}") }));
     }
     if !Progress::new(&rule.steps, &people, user, &[]).feasible() {
+        if person.brought_by.is_some() {
+            return Err(AppError::bad(format!("Nobody can approve this yet. A manager invited {}, so an admin has to confirm {} first", if whom.is_some() { &person.name } else { "you" }, if whom.is_some() { "them" } else { "you" })));
+        }
         return Err(AppError::bad(format!("Nobody can approve this: the rule \"{}\" needs people who aren't there, or only you. Ask an admin to change it", rule.name)));
     }
     c.execute(

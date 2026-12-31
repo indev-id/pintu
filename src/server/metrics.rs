@@ -282,10 +282,10 @@ pub async fn activity(State(app): State<AppState>, u: User, Query(l): Query<Look
             }
             if let Some(id) = l.user {
                 about = c
-                    .query_row("SELECT id,name,email,role,totp<>'',created_at,last_login_at,removed FROM users WHERE id=?", [id], |r| {
+                    .query_row("SELECT id,name,email,role,totp<>'',created_at,last_login_at,removed,(SELECT name FROM users b WHERE b.id=u.brought_by) FROM users u WHERE id=?", [id], |r| {
                         Ok(json!({
                             "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "email": r.get::<_, String>(2)?, "role": r.get::<_, String>(3)?, "two_factor": r.get::<_, bool>(4)?,
-                            "created_at": r.get::<_, i64>(5)?, "last_login_at": r.get::<_, Option<i64>>(6)?, "removed": r.get::<_, bool>(7)?,
+                            "created_at": r.get::<_, i64>(5)?, "last_login_at": r.get::<_, Option<i64>>(6)?, "removed": r.get::<_, bool>(7)?, "brought_by": r.get::<_, Option<String>>(8)?,
                         }))
                     })
                     .optional()?

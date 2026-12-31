@@ -21,7 +21,7 @@ account for each system that doesn't depend on pintu.
 - **The whole database is encrypted** with AES-256 (SQLCipher), and so are backups. Inside of it, passwords are stored with Argon2id, tokens
   only as hashes, and secrets are sealed once more with XChaCha20-Poly1305. The key is outside the database.
 - **A manager has a workspace, not pintu.** They [look after the people](docs/workspaces.md#who-looks-after-it) in it, can't get around a rule, and never see the
-  link of an invitation. An AI assistant can do none of it for them.
+  link of an invitation. Their yes doesn't count for people they invited, until an admin confirms that those are real. An AI assistant can do none of it for them.
 - **Giving access has a page of its own.** The admin panel can't do it, so nobody does it by accident while they change something else.
 - Every line of the audit log is chained to the one before with a key, and a sealed mark says which one is the last.
   `pintu server verify-audit` shows a line that was changed or taken out, also at the end.
@@ -57,7 +57,7 @@ account for each system that doesn't depend on pintu.
   determined to hide.
 - **Recordings can hold secrets**, like a file with passwords that someone opened. They are sealed like other secrets, only admins,
   auditors and the person themselves can see them, and every look at someone else's is in the audit log.
-- **What an AI assistant reads leaves pintu**, and goes to whoever runs that assistant. An admin can turn assistants off for everyone.
+- **What an AI assistant reads leaves pintu**, and goes to whoever runs that assistant. An admin can turn MCP off for everyone.
 - **`write` can do harm**, and a Linux user with `sudo` can build a lasting way in. Choose levels with care.
 - **What someone starts in Kubernetes stays.** With `edit` they can leave a program running, read the secrets of that namespace and use other
   service accounts in it. With `admin` they can give lasting rights there. pintu ends the account, not what was done with it.

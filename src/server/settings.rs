@@ -7,8 +7,8 @@ pub struct Settings {
     /// Where people open pintu. Used in links.
     pub base_url: String,
     pub require_2fa: bool,
-    /// May people connect an AI assistant with a personal token?
-    pub assistants: bool,
+    /// May people connect an AI assistant over MCP, with a personal token?
+    pub mcp: bool,
     /// May the managers of a workspace invite people who aren't in pintu yet?
     pub managers_invite: bool,
     /// For how many days. 0: until someone removes the server or its agent.
@@ -35,7 +35,7 @@ impl Default for Settings {
             site_name: "pintu".into(),
             base_url: String::new(),
             require_2fa: true,
-            assistants: true,
+            mcp: true,
             managers_invite: true,
             keep_recordings: 90,
             slack_token: String::new(),

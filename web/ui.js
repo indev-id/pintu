@@ -52,12 +52,12 @@ export function menu(anchor, items, opts = {}) {
   if (open?.anchor === anchor) return closePopup();
   const p = popup(anchor, html`<div class="menu" role="menu">${items.filter(Boolean).map((i, n) => i === '-' ? raw('<hr>') : i.s !== undefined ? i
     : i.href ? html`<a role="menuitem" href="${i.href}" ${raw(i.target ? 'target="_blank"' : '')}>${i.icon ? ic(i.icon) : ''}<span>${i.label}</span></a>`
-      : html`<button type="button" role="menuitem" data-n="${n}" class="${i.danger ? 'danger' : ''}">${i.pic || (i.icon ? ic(i.icon) : '')}<span>${i.label}</span>${i.end || ''}${i.on ? ic('check') : ''}</button>`)}</div>`,
+      : html`<button type="button" ${raw(i.on === undefined ? 'role="menuitem"' : `role="menuitemradio" aria-checked="${!!i.on}"`)} data-n="${n}" class="${i.danger ? 'danger' : ''}">${i.pic || (i.icon ? ic(i.icon) : '')}<span>${i.label}</span>${i.end || ''}${i.on ? ic('check') : ''}</button>`)}</div>`,
   { align: 'end', ...opts, onClose: () => { anchor.setAttribute('aria-expanded', 'false'); opts.onClose?.(); } });
   p.anchor = anchor;
   anchor.setAttribute('aria-expanded', 'true');
-  const list = items.filter(Boolean), els = $$('[role=menuitem]', p.el);
-  on(p.el, 'click', '[role=menuitem]', (e, b) => { const it = list[+b.dataset.n]; p.close(); if (b.dataset.n !== undefined) { anchor.focus?.({ preventScroll: true }); it.act?.(); } });
+  const list = items.filter(Boolean), els = $$('[role^=menuitem]', p.el);
+  on(p.el, 'click', '[role^=menuitem]', (e, b) => { const it = list[+b.dataset.n]; p.close(); if (b.dataset.n !== undefined) { anchor.focus?.({ preventScroll: true }); it.act?.(); } });
   p.el.addEventListener('keydown', (e) => {
     const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (!d) return;
     e.preventDefault(); els[(els.indexOf(document.activeElement) + d + els.length) % els.length].focus();

@@ -30,7 +30,7 @@ mod tunnel;
 
 use anyhow::{Context, Result};
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, Method};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
@@ -121,6 +121,9 @@ pub struct App {
     pub by_otp: Limiter,
     pub by_code: Limiter,
     pub by_ask: Limiter,
+    /// People that a manager brings in, by who does it, and by that and the address.
+    pub by_invite: Limiter,
+    pub by_letter: Limiter,
     /// Messages of an AI assistant.
     pub by_mcp: Limiter,
 }
@@ -134,7 +137,7 @@ impl App {
         std::fs::set_permissions(&opt.data, std::os::unix::fs::PermissionsExt::from_mode(0o700)).with_context(|| format!("{} belongs to someone else", opt.data.display()))?;
         let vault = Vault::open(&opt.data)?;
         audit::init(&vault);
-        let (db, was) = Db::open(&opt.data.join("pintu.db"), &vault.file_key())?;
+        let (db, was) = Db::open(&opt.data.join("pintu.db"), &vault.file_key(), &|probe| vault.unseal("probe", probe).is_some())?;
         let c = db.direct()?;
         // Since version 5 the end of the audit log has a mark. Only made once, or it would hide what is missing.
         if (1..5).contains(&was) {
@@ -170,6 +173,8 @@ impl App {
             by_otp: Limiter::new(8, Duration::from_secs(600)),
             by_code: Limiter::new(20, Duration::from_secs(3600)),
             by_ask: Limiter::new(30, Duration::from_secs(3600)),
+            by_invite: Limiter::new(100, Duration::from_secs(3600)),
+            by_letter: Limiter::new(3, Duration::from_secs(3600)),
             by_mcp: Limiter::new(120, Duration::from_secs(60)),
             mailer: Default::default(),
         })
@@ -397,6 +402,7 @@ pub fn router(app: AppState) -> Router {
         .route("/users", get(people::users))
         .route("/users/{id}", put(people::edit_user).delete(people::remove_user))
         .route("/users/{id}/reset", post(people::reset_user))
+        .route("/users/{id}/confirm", post(people::confirm_user))
         .route("/invites", get(people::invites).post(people::invite))
         .route("/invites/{id}", delete(people::remove_invite))
         .route("/settings", get(admin::settings).put(admin::save_settings))
@@ -410,7 +416,7 @@ pub fn router(app: AppState) -> Router {
         .fallback(|| async { AppError::NotFound });
     Router::new()
         .nest("/api", api)
-        .route("/mcp", post(mcp::post).fallback(mcp::only_post))
+        .route("/mcp", get(mcp::page).post(mcp::post).fallback(mcp::only_post))
         // Programs look here for ways to sign in. There are none but a token, and the web page would only confuse them.
         .route("/.well-known/{*path}", any(|| async { AppError::NotFound }))
         .route("/health", get(|State(app): State<AppState>| async move { app.db.read(|c| Ok(c.query_row("SELECT 1", [], |_| Ok(()))?)).await.map(|_| "ok") }))
@@ -419,9 +425,20 @@ pub fn router(app: AppState) -> Router {
         .route("/static/{*path}", get(assets::serve))
         .fallback(get(assets::spa))
         .layer(tower_http::compression::CompressionLayer::new())
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(LARGEST))
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
+}
+
+const LARGEST: usize = 256 * 1024;
+/// The same request, with everything in it already here.
+async fn whole(req: Request) -> Result<Request, StatusCode> {
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        return Ok(req);
+    }
+    let (head, body) = req.into_parts();
+    let body = tokio::time::timeout(Duration::from_secs(30), axum::body::to_bytes(body, LARGEST)).await.map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
+    Ok(Request::from_parts(head, body.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?.into()))
 }
 
 /// Checks and headers that every answer shares.
@@ -441,6 +458,11 @@ async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Respons
         }
     }
     let api = req.uri().path().starts_with("/api/") || req.uri().path() == "/mcp";
+    // First all of it, and only then who sent it. Or someone could start a request, lose their rights, and finish it later.
+    let req = match whole(req).await {
+        Ok(r) => r,
+        Err(status) => return status.into_response(),
+    };
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     let mut set = |k: &'static str, v: &'static str| {

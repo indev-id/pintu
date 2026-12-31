@@ -1,5 +1,5 @@
 // pintu: what every page shares: who is here, words and pictures for things, and the parts that a page is made of.
-import { html, raw, on, api, del, dur, avatar, ic, cap, hue, store, confirmDialog, toast } from './lib.js';
+import { html, raw, $, on, api, del, dur, avatar, ic, cap, hue, store, confirmDialog, toast } from './lib.js';
 import { knowFaces } from './faces.js';
 import { changed, repaint } from './live.js';
 
@@ -44,7 +44,16 @@ export const space = () => {
   return S.me.spaces?.find((w) => w.id === at) || null;
 };
 /** Show only this one from now on, on the start page. With 0, all of them. */
-export function showSpace(id) { at = id; of = user().id; store.set(spaceKey(), id); go('/'); }
+/** What `p` brings, or nothing when someone left the page in the meantime. A popup for the old page would only confuse. */
+export async function staying(p) {
+  const at = location.pathname, got = await p;
+  return location.pathname === at ? got : null;
+}
+export function showSpace(id) {
+  at = id; of = user().id; store.set(spaceKey(), id);
+  if (location.pathname !== '/') return go('/');
+  repaint($('#view')); scrollTo(0, 0);
+}
 export const inSpace = (r) => { const w = space(); return !w || r.workspaces.some((x) => x.id === w.id); };
 
 // ------------------------------------------------------------------ words
@@ -128,7 +137,7 @@ export const chip = (s) => html`<span class="chip ${TONE[s] || ''}">${cap(s)}</s
 export const SECTIONS = [
   ['/resources', 'database', 'Resources', 0], ['/workspaces', 'folder', 'Workspaces', 6], ['/requests', 'inbox', 'Requests', 2], ['/metrics', 'chart', 'Metrics', 3],
   ['/access', 'key', 'Access', 5], ['/recordings', 'terminal', 'Recordings', 6], ['/audit', 'list', 'Audit log', 1], ['/rules', 'shield', 'Approval rules', 7], ['/agents', 'server', 'Agents', 4],
-  ['/team', 'users', 'Team', 2], ['/settings', 'settings', 'Settings', 0], ['/profile', 'user', 'Profile', 0], ['/cli', 'terminal', 'Command line', 0], ['/assistants', 'bot', 'AI assistants', 5],
+  ['/team', 'users', 'Team', 2], ['/settings', 'settings', 'Settings', 0], ['/profile', 'user', 'Profile', 0], ['/cli', 'terminal', 'Command line', 0], ['/mcp', 'bot', 'MCP', 5],
   ['/', 'dashboard', 'Home', 0],
 ];
 export const section = () => SECTIONS.find(([p]) => location.pathname.startsWith(p));

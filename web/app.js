@@ -17,9 +17,9 @@ import { viewTeam, viewPerson } from './team.js';
 import { viewSettings } from './settings.js';
 import { viewProfile } from './profile.js';
 import { viewCli } from './connect.js';
-import { viewAssistants } from './assistants.js';
+import { viewMcp } from './mcp.js';
 import { searchButton, openSearch } from './search.js';
-import { viewWorkspaces, viewWorkspace, spaceButton, spaceMenu } from './workspaces.js';
+import { viewWorkspaces, viewWorkspace } from './workspaces.js';
 
 // ------------------------------------------------------------------ theme
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
@@ -31,7 +31,7 @@ document.documentElement.classList.toggle('mini', store.get('pintu-sidebar') ===
 // ------------------------------------------------------------------ which page
 const EVERYONE = [
   ['/resources/:id', viewResource], ['/workspaces', viewWorkspaces], ['/workspaces/:id', viewWorkspace], ['/requests/history', viewHistory],
-  ['/requests/:id', viewRequest], ['/recordings', viewRecordings], ['/recordings/:id', viewRecording], ['/profile', viewProfile], ['/cli', viewCli], ['/assistants', viewAssistants],
+  ['/requests/:id', viewRequest], ['/recordings', viewRecordings], ['/recordings/:id', viewRecording], ['/profile', viewProfile], ['/cli', viewCli], ['/mcp', viewMcp],
 ];
 /** Only in the admin panel. */
 const OVERSEERS = [['/resources', viewResources], ['/requests', viewHistory], ['/metrics', viewMetrics], ['/access', viewAccess], ['/audit', viewAudit], ['/rules', viewRules], ['/agents', viewAgents], ['/team', viewTeam], ['/team/:id', viewPerson]];
@@ -136,7 +136,9 @@ function paintCount() {
 const looks = (me) => [me.user?.id, me.user?.role, me.user?.name, me.user?.two_factor, me.enroll, me.site_name, me.base_url, me.manages, JSON.stringify(me.spaces), me.faces?.[me.user?.id]].join('\n');
 /** Who is here and what waits for them. Someone may have changed their role, or signed them out. */
 const refreshMe = throttle(async () => {
-  if (!user()) return true;
+  // A page that comes back into sight asks by itself.
+  if (!user() || document.hidden) return true;
+  if (isBusy(document.body)) return false;
   const me = await api('/me').catch(() => null);
   if (!me || !user()) return true;
   if (!me.user) { signedOut(); return true; }
@@ -171,14 +173,10 @@ function shell() {
   const main = html`<div class="main"><main id="view"></main>${credit()}</div>`;
   const panel = overseer() ? html`<button type="button" class="btn to-panel" data-look="panel" title="Set up and look after pintu">${ic('shield')}<span>Admin panel</span></button>` : '';
   const team = html`<button type="button" class="to-team" data-look="team" title="Ask, give, decide and connect">${ic('swap')}<span>Team view</span>${waits}</button>`;
-  document.body.innerHTML = String(simple() ? html`<div class="shell simple"><header class="top"><div>${brand}${spaceButton()}${searchButton()}${panel}${account}</div></header>${main}</div>`
+  document.body.innerHTML = String(simple() ? html`<div class="shell simple"><header class="top"><div>${brand}${searchButton()}<div class="end">${panel}${account}</div></div></header>${main}</div>`
     : html`<div class="shell"><aside class="side"><div class="side-h">${brand}<button type="button" class="icon-btn" data-fold aria-label="Fold the sidebar">${ic('sidebar')}</button></div><nav class="nav" aria-label="Main"></nav><div class="foot">${team}${account}</div></aside><div class="scrim"></div>${main}</div>`);
   $('#acct').onclick = (e) => accountMenu(e.currentTarget);
-  if (simple()) {
-    $('#search').onclick = openSearch;
-    on($('.top'), 'click', '#space', (_, b) => spaceMenu(b));
-    return;
-  }
+  if (simple()) { $('#search').onclick = openSearch; return; }
   on($('.main'), 'click', '[data-menu]', () => $('.side').classList.add('open'));
   $('.scrim').onclick = () => $('.side').classList.remove('open');
   $('[data-fold]').onclick = () => store.set('pintu-sidebar', document.documentElement.classList.toggle('mini') ? 'mini' : 'full');
@@ -191,7 +189,7 @@ document.addEventListener('keydown', (e) => {
 function accountMenu(b) {
   const p = menu(b, [
     html`<div class="id"><b>${user().name}</b><small>${user().email}</small></div>`, '-',
-    { label: 'Profile', icon: 'user', href: '/profile' }, { label: 'Connect a computer', icon: 'terminal', href: '/cli' }, { label: 'AI assistants', icon: 'bot', href: '/assistants' },
+    { label: 'Profile', icon: 'user', href: '/profile' }, { label: 'Connect a computer', icon: 'terminal', href: '/cli' }, { label: 'MCP', icon: 'bot', href: '/mcp' },
     overseer() ? { label: simple() ? 'Admin panel' : 'Team view', icon: simple() ? 'shield' : 'swap', act: () => showLook(simple() ? 'panel' : 'team') } : null,
     html`<div class="line"><span>Theme</span>${seg('theme', 'Theme', [['light', 'Light'], ['dark', 'Dark'], ['system', 'Auto']], theme())}</div>`, '-',
     { label: 'Sign out', icon: 'logout', act: async () => { await post('/auth/logout'); location.href = '/'; } },
@@ -199,7 +197,7 @@ function accountMenu(b) {
   if (p) on(p.el, 'change', '[name=theme]', (_, i) => { store.set('pintu-theme', i.value); applyTheme(); });
 }
 function paintNav() {
-  if (simple()) { const b = $('#space'); if (b) b.outerHTML = String(spaceButton()); return; }
+  if (simple()) return;
   const link = (href) => {
     const [, icon, label, h] = SECTIONS.find(([p]) => p === href), at = href === '/' ? location.pathname === '/' : location.pathname.startsWith(href);
     return html`<a href="${href}" id="nav-${href.slice(1) || 'home'}" title="${label}" class="h${h} ${at ? 'on' : ''}" ${raw(at ? 'aria-current="page"' : '')}>${ic(icon)}<span class="t">${label}</span></a>`;

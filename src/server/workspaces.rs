@@ -162,6 +162,7 @@ pub async fn one(State(app): State<AppState>, u: User, Path(id): Path<i64>) -> A
                 // Colleagues see each other's names. How far someone is, and their address, is for those who help them.
                 if closer || who == u.id {
                     (v["email"], v["role"], v["progress"]) = (json!(email), json!(role), progress(c, who)?);
+                    v["unconfirmed"] = json!(people.all.get(&who).is_some_and(|p| p.brought_by.is_some()));
                     v["access"] = json!(c
                         .prepare_cached("SELECT COUNT(*) FROM grants WHERE user_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?) AND resource_id IN (SELECT resource_id FROM workspace_resources WHERE workspace_id=?)")?
                         .query_row((who, now_ms(), id), |r| r.get::<_, i64>(0))?);
@@ -272,6 +273,8 @@ pub struct Put {
 #[derive(Deserialize)]
 pub struct Things {
     resources: Vec<Put>,
+    /// What the page showed before. Someone else may have changed it since then.
+    was: Option<Vec<Put>>,
 }
 /// Everything that is in the workspace, and what new people get of it right away.
 pub async fn things(State(app): State<AppState>, Admin(u): Admin, Path(id): Path<i64>, Json(b): Json<Things>) -> ApiResult<Json<Value>> {
@@ -282,6 +285,12 @@ pub async fn things(State(app): State<AppState>, Admin(u): Admin, Path(id): Path
         .write(move |c| {
             let name = name_of(c, id)?;
             let before = inside(c, id)?;
+            if let Some(was) = &b.was {
+                let (then, now): (HashSet<_>, HashSet<_>) = (was.iter().map(|r| (r.id, r.level.as_str(), r.minutes)).collect(), before.iter().map(|o| (o.item.id, o.level.as_str(), o.minutes)).collect());
+                if then != now {
+                    return Err(AppError::Conflict("Someone else changed this in the meantime. Close it and open it again to see what is in it now".into()));
+                }
+            }
             let mut seen = HashSet::new();
             let mut say = vec![];
             c.execute("DELETE FROM workspace_resources WHERE workspace_id=?", [id])?;
@@ -323,7 +332,8 @@ pub async fn things(State(app): State<AppState>, Admin(u): Admin, Path(id): Path
 }
 
 /// Put someone in a workspace, with the access that comes with it. Also gives what is missing to someone who is already in it.
-pub fn enter(c: &Connection, by: &Who, workspace: i64, person: i64) -> ApiResult<Message> {
+/// Without `again`, not what they had before: it ran out, or someone took it away, and a manager doesn't get around that.
+pub fn enter(c: &Connection, by: &Who, workspace: i64, person: i64, again: bool) -> ApiResult<Message> {
     let title = name_of(c, workspace)?;
     let name: String = c.query_row("SELECT name FROM users WHERE id=? AND removed=0", [person], |r| r.get(0)).map_err(|_| AppError::bad("One of these people has left"))?;
     let now = now_ms();
@@ -336,7 +346,7 @@ pub fn enter(c: &Connection, by: &Who, workspace: i64, person: i64) -> ApiResult
             continue;
         }
         // Only what came with the workspace counts. What they got some other way ends some other day.
-        let has: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM grants WHERE user_id=? AND resource_id=? AND level=? AND workspace_id=? AND status='active' AND (expires_at IS NULL OR expires_at>?))", (person, i.item.id, &i.level, workspace, now), |r| r.get(0))?;
+        let has: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM grants WHERE user_id=? AND resource_id=? AND level=? AND workspace_id=? AND (NOT ? OR (status='active' AND (expires_at IS NULL OR expires_at>?))))", (person, i.item.id, &i.level, workspace, again, now), |r| r.get(0))?;
         if has {
             continue;
         }
@@ -368,7 +378,7 @@ pub async fn add_members(State(app): State<AppState>, Admin(u): Admin, Path(id):
     }
     app.confirm(&u, false).await?;
     let me = u.id;
-    let out = app.db.write(move |c| b.users.iter().map(|p| enter(c, &u.who(), id, *p)).collect::<ApiResult<Vec<_>>>()).await?;
+    let out = app.db.write(move |c| b.users.iter().map(|p| enter(c, &u.who(), id, *p, true)).collect::<ApiResult<Vec<_>>>()).await?;
     notify::send(&app, out.into_iter().filter(|m| m.user != Some(me)).collect());
     app.changed();
     Ok(Json(Value::Null))
@@ -376,7 +386,7 @@ pub async fn add_members(State(app): State<AppState>, Admin(u): Admin, Path(id):
 
 #[derive(Deserialize)]
 pub struct Leave {
-    /// Also end what they got some other way, for anything in this workspace.
+    /// Also end what they got some other way, for anything in this workspace. What comes with another one they are in stays.
     #[serde(default)]
     all: bool,
 }
@@ -393,7 +403,8 @@ pub async fn remove_member(State(app): State<AppState>, u: User, Path((id, perso
             let name: String = c.query_row("SELECT name FROM users WHERE id=?", [person], |r| r.get(0))?;
             let mut n = grants::end(c, "revoked", "workspace_id=? AND user_id=?", &[&id, &person])?;
             if l.all {
-                n += grants::end(c, "revoked", "user_id=? AND resource_id IN (SELECT resource_id FROM workspace_resources WHERE workspace_id=?)", &[&person, &id])?;
+                n += grants::end(c, "revoked", "user_id=? AND resource_id IN (SELECT resource_id FROM workspace_resources WHERE workspace_id=?)
+                    AND (workspace_id IS NULL OR workspace_id NOT IN (SELECT workspace_id FROM workspace_members WHERE user_id=?))", &[&person, &id, &person])?;
             }
             audit::add(c, &u.who(), "workspace.leave", On::Member(id, person), format!("Took {name} out of the workspace {title}, and ended {n} accesses"))?;
             let mut out = requests::tidy(c, &a, &u.who())?;
@@ -429,6 +440,7 @@ pub async fn add_people(State(app): State<AppState>, u: User, Path(id): Path<i64
         (_, false, _) => Some("isn't in pintu yet. An admin has to invite them"),
         (_, true, true) => Some("isn't in pintu yet. An admin has to invite them, because this pintu can't send email"),
     };
+    let a = app.clone();
     let (title, added, made, mut refused, news) = app
         .db
         .write(move |c| {
@@ -437,16 +449,17 @@ pub async fn add_people(State(app): State<AppState>, u: User, Path(id): Path<i64
             for email in emails {
                 let old: Option<(i64, String, bool)> = c.query_row("SELECT id,name,removed FROM users WHERE email=?", [&email], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
                 if let Some((person, name, false)) = old {
-                    news.push(enter(c, &u.who(), id, person)?);
+                    news.push(enter(c, &u.who(), id, person, admin)?);
                     added.push(json!({ "id": person, "email": email, "name": name }));
                     continue;
                 }
-                // An invitation from elsewhere stays as it is. It can be for another role or workspace.
-                let theirs: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM invites i WHERE {} AND i.email=? AND (i.role<>'member' OR i.workspace_id IS NOT ?))", auth::LINK_WORKS), (now_ms(), &email, id), |r| r.get(0))?;
+                // An invitation from someone else stays as it is. It can be for another role or workspace.
+                let theirs: bool = c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM invites i WHERE {} AND i.email=? AND i.invited_by IS NOT ?)", auth::LINK_WORKS), (now_ms(), &email, u.id), |r| r.get(0))?;
                 let no = match () {
                     _ if admin => None,
                     _ if old.is_some() => Some("was removed from pintu. Only an admin can bring them back"),
                     _ if theirs => Some("is invited already. You can add them once they have joined"),
+                    _ if why.is_none() && !(a.by_letter.hit(&format!("{me}:{email}")) && a.by_invite.hit(&me.to_string())) => Some("wasn't invited, because you sent a lot of invitations. Wait an hour"),
                     _ => why,
                 };
                 if let Some(no) = no {
@@ -492,6 +505,13 @@ pub async fn edit_member(State(app): State<AppState>, u: User, Path((id, person)
                 c.query_row("SELECT u.name,m.manager FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.user_id=? AND u.removed=0", (id, person), |r| Ok((r.get(0)?, r.get(1)?)))?;
             if was == b.manager {
                 return Ok(vec![]);
+            }
+            if b.manager {
+                if u.role != Role::Admin && People::load(c)?.all.get(&person).is_some_and(|p| p.brought_by.is_some()) {
+                    return Err(AppError::no(format!("A manager invited {name}. An admin has to confirm them before they can manage something")));
+                }
+                // An admin who trusts them with this knows them.
+                c.execute("UPDATE users SET brought_by=NULL WHERE id=?", [person])?;
             }
             c.execute("UPDATE workspace_members SET manager=? WHERE workspace_id=? AND user_id=?", (b.manager, id, person))?;
             let text = if b.manager { format!("Made {name} a manager of the workspace {title}") } else { format!("{name} doesn't manage the workspace {title} anymore") };

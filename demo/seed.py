@@ -227,7 +227,7 @@ ask["manager2"] = eko.ask("shop-prod", "edit", 60, "Start two more of the shop f
 cici.approve(ask["manager2"])
 ask["auto"] = eko.ask("cache", "write", 60, "Clear the page of the grinder")
 
-say("AI assistants")
+say("MCP")
 claude = budi.assistant("Claude Code on my laptop", "claude", 90)
 ask["assistant"] = budi.tell(claude, "request_access", resource="media", level="read", how_long="2h", reason="Find the photo of the grinder for the new page")["id"]
 eko.assistant("Codex", "codex", ask=False)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """People: messages with their own Slack, mail server and webhook, approval codes, rules, teams, workspaces and lost sign-ins. Needs no Docker."""
-import base64, csv, email, email.policy, hashlib, hmac, http.server, io, json, re, socketserver, subprocess, threading, time, traceback, urllib.parse
+import base64, csv, email, email.policy, hashlib, hmac, http.server, io, json, re, socket, socketserver, subprocess, threading, time, traceback, urllib.parse
 from lib import *
 
 URL = f"http://127.0.0.1:{(PORT := free_port())}"
@@ -375,6 +375,67 @@ try:
     ok("whoever isn't one anymore can do nothing", cici.post(f"/workspaces/{lab}/people", {"emails": ["budi@example.com"]})[0] == 403 and give(cici, "eko")[0] == 403 and spaces(cici) == {("Lab", "dev", False)})
     seen = {l["action"] for l in anna.get(f"/audit?workspace={lab}")[1]}
     ok("all of it is in the audit log", {"workspace.manager", "workspace.unmanager", "workspace.enter", "workspace.leave", "user.invite", "user.uninvite"} <= seen, seen)
+
+    print("\nWhat a manager could try")
+    web_ends = lambda h, name: [g for g in h.get("/grants")[1] if g["status"] == "active" and g["resource"]["name"] == name]
+    use("web", rule("Someone who runs it", [{"mode": "any", "who": [{"kind": "managers"}]}]))
+    MEMBERS["jaka@example.com"] = "U77"
+    n1, m1 = len(slack), len(mails)
+    s, r = eko.post(f"/workspaces/{lab}/people", {"emails": ["jaka@example.com"]})
+    link = wait(lambda: next((x for t, _, b in mails[m1:] if t == "jaka@example.com" for x in re.findall(r"/join#([\w-]+)", b)), None), 5)
+    jaka = accept(link, "jaka")
+    ids["jaka"] = next(m["id"] for m in eko.get(f"/workspaces/{lab}")[1]["members"] if m["name"] == "Jaka")
+    ok("the admins are asked whether someone new is real", wait(lambda: any("Is Jaka a real person?" in t for t in dm("anna", n1)), 5) and next(u for u in anna.get("/users")[1] if u["name"] == "Jaka")["brought_by"] == "Eko" and next(m for m in eko.get(f"/workspaces/{lab}")[1]["members"] if m["name"] == "Jaka")["unconfirmed"], dm("anna", n1))
+    s, r = jaka.post("/requests", {"resource": web_id, "level": "connect", "minutes": 60, "reason": "x"})
+    ok("until then, nobody says yes to someone that they invited themselves", s == 400 and "has to confirm you first" in r["error"], r)
+    s, r = give(eko, "jaka")
+    ok("or gives them something", s == 400 and "has to confirm them first" in r["error"] and not web_ends(jaka, "web"), r)
+    ok("or makes them a manager", eko.put(f"/workspaces/{lab}/members/{ids['jaka']}", {"manager": True})[0] == 403)
+    cici_runs = anna.put(f"/workspaces/{lab}/members/{ids['cici']}", {"manager": True})
+    q = ask(jaka, "web")
+    ok("another manager can", cici_runs[0] == 200 and cici.get(f"/requests/{q}")[1]["can_approve"] and not eko.get(f"/requests/{q}")[1].get("can_approve") and eko.post(f"/requests/{q}/approve")[0] == 403, eko.post(f"/requests/{q}/approve"))
+    ok("only an admin confirms them", eko.post(f"/users/{ids['jaka']}/confirm")[0] == 403 and jaka.post(f"/users/{ids['jaka']}/confirm")[0] == 403 and anna.post(f"/users/{ids['jaka']}/confirm")[0] == 200)
+    ok("and then every manager counts", eko.get(f"/requests/{q}")[1]["can_approve"] and eko.post(f"/requests/{q}/approve")[0] == 200 and web_ends(jaka, "web"))
+    g = web_ends(jaka, "app-log")
+    ok("starter access came with the workspace", len(g) == 1 and g[0]["workspace"] == "Lab", g)
+    anna.delete(f"/grants/{g[0]['id']}")
+    eko.delete(f"/workspaces/{lab}/members/{ids['jaka']}"); eko.post(f"/workspaces/{lab}/people", {"emails": ["jaka@example.com"]})
+    ok("what an admin took away doesn't come back with a manager", ("Lab", "dev", False) in spaces(jaka) and not web_ends(jaka, "app-log"), web_ends(jaka, "app-log"))
+    anna.post(f"/workspaces/{lab}/members", {"users": [ids["jaka"]]})
+    ok("but with an admin", len(web_ends(jaka, "app-log")) == 1)
+    anna.put(f"/workspaces/{other}/resources", {"resources": [{"id": log_id, "level": "read"}]}); anna.post(f"/workspaces/{other}/members", {"users": [ids["jaka"]]})
+    seen = [g for g in eko.get(f"/grants?scope=all&workspace={lab}")[1] if g["user"]["name"] == "Jaka"]
+    ok("the names of other workspaces stay out of sight", seen and "Office" not in json.dumps(seen) and "Lab" in json.dumps(seen) and "Office" in json.dumps(jaka.get("/grants")[1]), seen)
+    eko.delete(f"/workspaces/{lab}/members/{ids['jaka']}?all=true")
+    ok("leaving one workspace doesn't end what came with another", [g["workspace"] for g in web_ends(jaka, "app-log")] == ["Office"], web_ends(jaka, "app-log"))
+    token = anna.post("/invites", {"emails": ["kiki@example.com"], "role": "member", "workspace": lab})[1]["invited"][0]["link"].split("#")[1]
+    s, r = eko.post(f"/workspaces/{lab}/people", {"emails": ["kiki@example.com"]})
+    ok("the invitation of an admin stays as it is", "is invited already" in r["refused"][0]["why"] and Http(URL).post("/auth/join/look", {"token": token})[0] == 200, r)
+    tries = [eko.post(f"/workspaces/{lab}/people", {"emails": ["lina@example.com"]})[1] for _ in range(4)]
+    ok("nobody gets one invitation after the other", all(t["invited"] for t in tries[:3]) and "a lot of invitations" in tries[3]["refused"][0]["why"], tries)
+    sofia = accept(join(anna, "sofia", None), "sofia"); ids["sofia"] = next(u["id"] for u in anna.get("/users")[1] if u["name"] == "Sofia")
+    bare = Http(URL); bare.post("/auth/join", {"token": join(anna, "tono", lab), "name": "Tono", "password": PW}); ids["tono"] = next(u["id"] for u in anna.get("/users")[1] if u["name"] == "Tono")
+    anna.put(f"/workspaces/{lab}/members/{ids['tono']}", {"manager": True})
+    s, r = give(bare, "cici")
+    ok("giving needs an authenticator app where a yes needs one", s in (401, 403, 428) and "authenticator app" in json.dumps(r) and not any(g["given_by"] == "Tono" for g in cici.get("/grants")[1]), (s, r))
+
+    print("\nTwo things at once")
+    p = anna.get(f"/workspaces/{lab}")[1]
+    was = [{k: x[k] for k in ("id", "level", "minutes")} for x in p["resources"]]
+    ok("two admins don't undo each other", anna.put(f"/workspaces/{lab}/resources", {"resources": was[:1], "was": was})[0] == 200 and anna.put(f"/workspaces/{lab}/resources", {"resources": was, "was": was})[0] == 409)
+    anna.put(f"/users/{ids['sofia']}", {"role": "admin"})
+    body = json.dumps({"name": "Mine", "steps": [], "max_minutes": 60, "permanent": True, "otp_use": False, "otp_approve": False, "codes": False, "is_default": True}).encode()
+    late = socket.create_connection(("127.0.0.1", PORT), timeout=20)
+    late.sendall(f"POST /api/rules HTTP/1.1\r\nhost: 127.0.0.1:{PORT}\r\ncontent-type: application/json\r\nsec-fetch-site: same-origin\r\ncookie: {sofia.cookie}\r\nconnection: close\r\ncontent-length: {len(body)}\r\n\r\n".encode() + body[:5])
+    time.sleep(0.5)
+    anna.put(f"/users/{ids['sofia']}", {"role": "member"})
+    late.sendall(body[5:])
+    said = b"".join(iter(lambda: late.recv(4096), b"")).decode()
+    ok("whoever is no admin anymore can't finish what they started as one", " 403 " in said.splitlines()[0] and not any(x["name"] == "Mine" for x in anna.get("/rules")[1]), said[:300])
+    ok("too much at once is refused", anna.call("POST", "/api/rules", b"x" * 300_000)[0] == 413)
+    ok("a very long search is no trouble", anna.get("/requests/history?q=" + "a%25" * 1500)[0] == 200 and anna.get("/audit?q=" + "x" * 5000)[0] == 200, anna.get("/audit?q=" + "x" * 5000))
+    for n in ("jaka", "sofia", "tono"):
+        anna.delete(f"/users/{ids[n]}")
 
     print("\nFaces")
     faces = lambda: anna.get("/me")[1]["faces"]

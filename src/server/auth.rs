@@ -3,6 +3,8 @@
 use super::audit::{self, On, Who};
 use super::crypto;
 use super::error::{ApiResult, AppError};
+use super::notify::Message;
+use super::rules::People;
 use super::{faces, limits, notify, App, AppState};
 use argon2::password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
@@ -390,7 +392,7 @@ pub async fn me(State(app): State<AppState>, signed: Result<Signed, AppError>) -
         .await?;
     let s = app.settings();
     let enroll = s.require_2fa && user.as_ref().is_some_and(|u| !u.two_factor);
-    Ok(Json(json!({ "setup": people == 0, "site_name": s.site_name, "base_url": app.base_url(), "require_2fa": s.require_2fa, "version": env!("CARGO_PKG_VERSION"), "enroll": enroll, "todo": about["todo"].as_u64().unwrap_or(0), "manages": about["manages"], "spaces": about["spaces"], "managers_invite": s.managers_invite, "faces": about["faces"], "user": user.map(|u| u.json()) })))
+    Ok(Json(json!({ "setup": people == 0, "site_name": s.site_name, "base_url": app.base_url(), "require_2fa": s.require_2fa, "version": env!("CARGO_PKG_VERSION"), "enroll": enroll, "todo": about["todo"].as_u64().unwrap_or(0), "manages": about["manages"], "spaces": about["spaces"], "managers_invite": s.managers_invite, "mail": !s.smtp_host.is_empty(), "faces": about["faces"], "user": user.map(|u| u.json()) })))
 }
 
 #[derive(Deserialize)]
@@ -619,21 +621,27 @@ pub async fn join(State(app): State<AppState>, Ip(ip): Ip, h: HeaderMap, Json(b)
                 Some(id) => {
                     c.execute("DELETE FROM sessions WHERE user_id=?", [id])?;
                     // Someone who comes back starts with the role of the new invitation.
-                    c.execute("UPDATE users SET name=?1, password_hash=?2, role=CASE WHEN removed=1 THEN ?3 ELSE role END, removed=0, totp='', totp_step=0, recovery='[]' WHERE id=?4", (&name, hash, i.role, id))?;
+                    c.execute("UPDATE users SET name=?1, password_hash=?2, role=CASE WHEN removed=1 THEN ?3 ELSE role END, brought_by=CASE WHEN removed=0 THEN brought_by END, removed=0, totp='', totp_step=0, recovery='[]' WHERE id=?4", (&name, hash, i.role, id))?;
                     id
                 }
                 None => {
-                    c.execute("INSERT INTO users(email,name,password_hash,role,created_at) VALUES(?,?,?,?,?)", (&i.email, &name, hash, i.role, now_ms()))?;
+                    let brought_by: Option<i64> = c.query_row("SELECT id FROM users WHERE id=? AND role<>'admin'", [i.by.as_ref().and_then(|b| b.id)], |r| r.get(0)).optional()?;
+                    c.execute("INSERT INTO users(email,name,password_hash,role,created_at,brought_by) VALUES(?,?,?,?,?,?)", (&i.email, &name, hash, i.role, now_ms(), brought_by))?;
                     c.last_insert_rowid()
                 }
             };
+            let people = People::load(c)?;
+            let manager = people.all.get(&id).and_then(|p| people.all.get(&p.brought_by?)).map(|p| p.name.clone());
             let what = if old.is_some() { "Chose a new password for" } else { "Joined as" };
-            audit::add(c, &Who { id: Some(id), name, ip: ip.clone() }, "user.join", On::Nothing, format!("{what} {}", i.email))?;
+            audit::add(c, &Who { id: Some(id), name: name.clone(), ip: ip.clone() }, "user.join", On::Nothing, format!("{what} {}", i.email))?;
             if let (Some(workspace), Some(by)) = (i.workspace, i.by) {
-                super::workspaces::enter(c, &by, workspace, id)?;
+                super::workspaces::enter(c, &by, workspace, id, true)?;
             }
             // Someone new can be the one that a request was waiting for.
-            let news = super::requests::tidy(c, &a, &Who::pintu())?;
+            let mut news = super::requests::tidy(c, &a, &Who::pintu())?;
+            if let Some(m) = manager {
+                news.extend(people.admins.iter().map(|a| Message::to(*a, format!("Is {name} a real person?"), format!("{m} invited {} to a workspace, and they have joined. Confirm them if you know them. Until then, {m} can't approve anything for them or make them a manager.", i.email), format!("/team/{id}"))));
+            }
             Ok((new_session(c, id, "web", &title, &ip, false)?, news))
         })
         .await?;

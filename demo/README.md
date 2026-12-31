@@ -85,8 +85,8 @@ Each person has an address of their own, like http://budi.localhost:3910, so you
    http://localhost:3928, and forgets everything when it stops.
 8. With `kubectl` on your computer, run `target/debug/pintu connect shop-dev --level edit -- kubectl get deployments,pods` as Budi. Your own kubeconfig
    stays as it is. It is a real Kubernetes, but without a machine, so the pods wait forever.
-9. As Cici, open the workspace **Webshop** and look after its people. Then switch to another workspace on top of the page.
-10. Use Claude Code, or another assistant you have. As Budi, click the name and open **AI assistants**, make a token, and paste the line
+9. As Cici, open the workspace **Webshop** and look after its people. Then go home and switch to another workspace.
+10. Use Claude Code, or another assistant you have. As Budi, click the name and open **MCP**, make a token, and paste the line
    into a terminal. Then ask it: *What can I use in pintu right now?* `claude mcp remove pintu` takes it out again.
 
 The past weeks are made up, so there is something to see in **Metrics** and **History**. The audit log and the recordings are real, so they only start today.

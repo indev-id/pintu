@@ -7,7 +7,7 @@ to be sure that nothing stays behind when they leave.
 Say what a workspace is for: development, testing, staging or production. Its name then has a mark everywhere, and production
 stands out, so nobody mistakes it for a place to try things.
 
-People who are in several switch between them on top of the page. Then they only see what is in that one: what they have, what they
+People who are in several switch between them at the top of the start page. Then they only see what is in that one: what they have, what they
 can request, and the requests.
 
 ## Who looks after it
@@ -22,6 +22,7 @@ after the others in it. An admin names the first one, on the page of the workspa
 | See their email address, how far they are and what they have there | | ✓ | ✓ |
 | Give access, where the rule accepts their yes | | ✓ | ✓ |
 | Make others managers | | ✓ | ✓ |
+| Confirm that someone a manager invited is real | | | ✓ |
 | Change what is in it, its starter access and its name, or remove it | | | ✓ |
 
 All of this ends at the edge of the workspace. Elsewhere, a manager is a member like everyone else.
@@ -30,6 +31,11 @@ All of this ends at the edge of the workspace. Elsewhere, a manager is a member 
   their yes, and for no longer than it allows. If others have to say yes too, it becomes a request, and those are asked. Nobody gives access to themselves.
 - **New people come in as members**, and only by email. A manager never sees the link of an invitation. With it, they could join as someone
   who doesn't exist, and then say yes to their own requests. Without a mail server in the settings, only admins invite.
+- **An admin confirms new people.** Someone could invite themselves under a second name and then say yes to that one. So the yes of a manager
+  doesn't count for people they invited, and those can't become managers, until an admin has confirmed them under **Team**. The admins get a message
+  when someone joins. Until then, another manager or an admin can still decide. Starter access comes right away.
+- **What an admin took away stays away.** Taking someone out and bringing them in again gives no starter access that they had before. An admin can
+  give it again, on the page of the workspace.
 - **The admins hear about it** when a manager invites someone or names another manager. All of it is in the audit log.
 - Under **Settings → Workspaces**, admins can turn off that managers invite. Then they only bring in people who are in pintu already.
 
@@ -62,7 +68,7 @@ the page of the workspace you see how far everyone is.
 ## When someone leaves
 
 **Take out of the workspace** ends everything that came with it, closes open connections and takes back requests that still wait.
-It also ends their other access to what is in the workspace, unless you switch that off.
+It also ends their other access to what is in the workspace, unless you switch that off. What came with another workspace that they are still in stays.
 
 Removing someone from pintu under **Team** ends all of their access everywhere.
 

@@ -1,5 +1,6 @@
 // pintu: the search on top. It opens from every page, finds what someone can open or ask for, and does it right there.
 import { html, $, $$, on, api, modal, ic, ago } from './lib.js';
+import { closePopup } from './ui.js';
 import { user, go, space, showSpace, inSpace, kindIcon, kindName, letterPic, iconPic, levelTag, left, chip, stageTag } from './common.js';
 import { askFor } from './requests.js';
 import { connectHelp } from './connect.js';
@@ -23,7 +24,7 @@ const request = (r, pending, level) => ({
   text: `${r.levels.map((l) => l.name).join(' ')} ${r.brand} ${r.kind}`, run: () => (pending ? go(`/requests/${pending.id}`) : askFor(r, level)),
 });
 const PAGES = [
-  ['/#requests', 'inbox', 'Requests', 'What you asked for, and what waits for you'], ['/cli', 'terminal', 'Connect a computer', 'Install pintu and sign in'], ['/assistants', 'bot', 'AI assistants', 'Tokens for Claude Code, Cursor and others'],
+  ['/#requests', 'inbox', 'Requests', 'What you asked for, and what waits for you'], ['/cli', 'terminal', 'Connect a computer', 'Install pintu and sign in'], ['/mcp', 'bot', 'MCP', 'Tokens for AI assistants like Claude Code and Cursor'],
   ['/recordings', 'play', 'Your recordings', 'What you did on servers that record'], ['/profile', 'user', 'Profile', 'Your name, password and authenticator app'],
 ].map(([href, icon, title, sub]) => ({ pic: iconPic(icon), title, sub, act: 'Open', text: '', run: () => go(href) }));
 
@@ -48,7 +49,7 @@ const EACH = 8;
 function look(all, words) {
   const near = (x) => { const t = x.title.toLowerCase(); return t.startsWith(words[0]) ? 0 : words.every((w) => t.includes(w)) ? 1 : 2; };
   const fits = (x) => { const t = `${x.title} ${x.sub} ${x.text}`.toLowerCase(); return words.every((w) => t.includes(w)); };
-  return all.map(([name, list]) => [name, list.filter(fits).sort((a, b) => near(a) - near(b)).slice(0, EACH)]).filter(([, list]) => list.length);
+  return all.map(([name, list]) => { const l = list.filter(fits).sort((a, b) => near(a) - near(b)); return [name, l.slice(0, EACH), l.length]; }).filter(([, list]) => list.length);
 }
 const marked = (text, words) => {
   if (!words.length || !text) return text;
@@ -59,6 +60,7 @@ const marked = (text, words) => {
 // ------------------------------------------------------------------ the popup
 export function openSearch() {
   if ($('dialog[open]')) return;
+  closePopup();
   const me = user().id;
   if (had?.me !== me) had = null;
   let words = [], at = 0, rows = [];
@@ -80,7 +82,8 @@ export function openSearch() {
     let n = 0;
     box.innerHTML = String(html`${rows.length ? list.map(([name, l]) => html`<div role="group" aria-label="${name}"><h4>${name}</h4>${l.map((x) => html`<div class="hit" role="option" id="hit-${n}" data-n="${n++}" aria-selected="false">${x.pic}<div><b>${marked(x.title, words)}</b>${x.sub ? html`<small>${marked(x.sub, words)}</small>` : ''}</div>${x.end ? html`<span class="end">${x.end}</span>` : ''}<span class="do">${x.act}${ic('chevron')}</span></div>`)}</div>`)
       : html`<div class="none"><b>Nothing fits “${input.value.trim()}”</b><p>Try a name, a kind like PostgreSQL, or a workspace.</p></div>`}`);
-    $('.find-f .n', m.el).textContent = words.length ? `${rows.length} found` : '';
+    const all = list.reduce((sum, [, l, of]) => sum + (of ?? l.length), 0);
+    $('.find-f .n', m.el).textContent = !words.length ? '' : all > rows.length ? `${rows.length} of ${all}. Type more to narrow it down` : `${all} found`;
     point(Math.min(at, Math.max(0, rows.length - 1)), false);
   };
   const choose = (i) => { const x = rows[i]; if (x) { m.close(); x.run(); } };

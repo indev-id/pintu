@@ -168,6 +168,47 @@ def using():
     p.wait(20)
 
 
+def two_at_once():
+    a, b = Open("shop", "view"), Open("shop", "edit")
+    mine = [pathlib.Path(x.v["kubeconfig"]) for x in (a, b)]
+    ok("two terminals with one cluster don't get in each other's way", mine[0] == FILE and mine[1] != FILE and a.copy.read_text() == mine[0].read_text() and a.v["username"] in b_name(mine[0]) and b.v["username"] in b_name(mine[1]), mine)
+    r = cli(HOME, "connect", "shop", "--level", "view", "--", "sh", "-c", 'echo "$KUBECONFIG"')
+    ok("one command never finds the access of another one", r.stdout.strip() not in map(str, [*mine, ""]) and mine[0].exists(), r)
+    b.close()
+    ok("closing one leaves the other", mine[0].exists() and not mine[1].exists() and a("get", "pods")[0])
+    a.close()
+
+
+def b_name(f):
+    """Who the token in this file is for."""
+    return base64.urlsafe_b64decode(re.search(r'token: "(.*)"', f.read_text())[1].split(".")[1] + "==").decode()
+
+
+def changes(ag):
+    s, a = budi.post("/access", {"grant_id": grants["staging", "edit"]["id"]})
+    assert s == 200 and len(there()) == 3, (a, there())
+    stop(ag)
+    before = CONF.read_text()
+    assert '"staging"]' in before.replace("\n", "").replace(",]", "]").replace(" ", ""), before
+    CONF.write_text(re.sub(r'(\[\s*"shop"),\s*"staging",?\s*\]', r"\1]", before))
+    ag = agent()
+    ok("a namespace that was taken away while the agent was off closes for everyone", wait(lambda: not there(), 20), (there(), CONF.read_text() != before))
+    s, a = budi.post("/access", {"grant_id": grants["staging", "edit"]["id"]})
+    n = len(there())
+    CONF.write_text(before)
+    time.sleep(4)
+    budi.post(f"/access/{a['id']}/end")
+    ok("one that is added doesn't get in the way of cleaning up", s == 200 and n == 2 and wait(lambda: not there(), 15), (s, n, there()))
+    s, a = budi.post("/access", {"grant_id": grants["shop", "view"]["id"]})
+    budi.post(f"/access/{a['id']}/end")
+    name = f"pintu-budi-view-{a['id'] + 1}"
+    must("create", "serviceaccount", name, "-n", "pintu")
+    s, r = budi.post("/access", {"grant_id": grants["shop", "view"]["id"]})
+    ok("an account of someone else with the same name stays theirs", s == 409 and "already is an account" in json.dumps(r) and admin("get", "serviceaccount", name, "-n", "pintu")[0], (s, r))
+    must("delete", "serviceaccount", name, "-n", "pintu")
+    return ag
+
+
 def trouble(ag):
     def use():
         s, r = budi.post("/access", {"grant_id": grants["shop", "view"]["id"]})
@@ -248,6 +289,8 @@ try:
     assert s == 200 and login.wait(15) == 0, r
     print("\nUsing it")
     using()
+    two_at_once()
+    found = changes(found)
     print("\nWhen things go wrong")
     trouble(found)
 except Exception as e:

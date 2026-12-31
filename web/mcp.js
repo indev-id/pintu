@@ -1,4 +1,4 @@
-// pintu: AI assistants that work in someone's name, and the personal tokens they do it with.
+// pintu: MCP, with which AI assistants work in someone's name, and the personal tokens they do it with.
 import { html, $, on, api, post, ago, dateOnly, ic, field, toggle } from './lib.js';
 import { codeBlock, dialog, info, sh } from './ui.js';
 import { live } from './live.js';
@@ -41,7 +41,7 @@ function setUp(key, { token }) {
 function newToken() {
   let own = '';
   const m = dialog({
-    title: 'New token', sub: 'With it, an assistant works in your name.', pic: iconPic('bot', 'h5'), act: 'Make the token', cls: 'wide',
+    title: 'New MCP token', sub: 'With it, an assistant works in your name.', pic: iconPic('bot', 'h5'), act: 'Make the token', cls: 'wide',
     body: html`<div class="field"><span class="lbl">For which one?</span>${tiles('app', 'Assistant', Object.entries(APPS).map(([k, [name]]) => [k, name, '', appIcon(k)]), 'claude')}</div>
       ${field('Name', html`<input type="text" name="name" maxlength="60" required value="${APPS.claude[0]}" placeholder="Claude Code on my laptop">`, 'So you know which one it is later. It is also in the audit log.')}
       <div class="field"><span class="lbl">What may it do?</span>${tiles('may', 'What it may do', [['ask', 'Look and ask', 'It can also ask for access, enter a code you got, and end what you use.', iconPic('inbox', 'h2')], ['look', 'Only look', 'It can find things and tell you what you have.', iconPic('eye', 'gray')]], 'ask')}</div>
@@ -59,12 +59,12 @@ function newToken() {
 }
 
 const can = (icon, list) => html`<ul class="plain">${list.map((t) => html`<li>${ic(icon)}<span>${t}</span></li>`)}</ul>`;
-export async function viewAssistants({ root }) {
+export async function viewMcp({ root }) {
   on(root, 'click', '[data-new]', newToken);
   on(root, 'click', '[data-drop]', (_, b) => dropToken(b));
   const make = (cls = 'primary') => html`<button type="button" class="btn ${cls}" data-new>${ic('plus')}New token</button>`;
-  return live(root, () => api('/tokens'), ({ on: open, tokens }) => page(html`${head('AI assistants', 'Claude Code, Cursor and others can look things up here and ask for access, in your name.')}
-    ${open ? '' : note('alert', html`<b>An admin turned this off.</b> No assistant can use pintu right now, and there are no new tokens.`, 'warn')}
+  return live(root, () => api('/tokens'), ({ on: open, tokens }) => page(html`${head('MCP', 'Connect Claude Code, Cursor and others with a token of your own. They look things up here and ask for access, in your name.')}
+    ${open ? '' : note('alert', html`<b>An admin turned MCP off.</b> No assistant can use pintu right now, and there are no new tokens.`, 'warn')}
     ${tokens.length ? tokenCards(tokens) : open ? empty('bot', 'No assistant yet', 'Make a token, and connect the assistant that you already use. It takes a minute.', html`<div class="logos">${['claude', 'cursor', 'vscode', 'codex', 'gemini'].map((k) => brand(k))}</div>${make()}`) : ''}
     <div class="cols even"><section>${secHead('What it can do')}${can('check', ['Find servers, databases and files, and say who decides about them', 'Ask for access, and tell you when someone said yes', 'Show the command with which you connect', 'End what you no longer need'])}</section>
       <section>${secHead('What it can\'t do')}${can('x', ['Approve or deny a request, not even yours', 'See a password or a key. You connect yourself, with your own code', 'Change settings, rules or people', 'Work any longer than its token, or your account'])}</section></div>

@@ -79,7 +79,7 @@ pub async fn list(State(app): State<AppState>, u: User, Query(w): Query<Whose>) 
     if whose != u.id && !u.sees_all() {
         return Err(AppError::NotFound);
     }
-    let (on, url) = (app.settings().assistants, format!("{}/mcp", app.base_url()));
+    let (on, url) = (app.settings().mcp, format!("{}/mcp", app.base_url()));
     app.db
         .read(move |c| {
             let mut q = c.prepare_cached("SELECT rowid,name,app,scope,ip,created_at,expires_at,last_used_at FROM sessions WHERE user_id=? AND kind='mcp' AND expires_at>? ORDER BY created_at DESC")?;
@@ -113,8 +113,8 @@ pub async fn add(State(app): State<AppState>, u: User, Json(b): Json<New>) -> Ap
     if u.via != Via::Web {
         return Err(AppError::no("Make tokens in the browser"));
     }
-    if !app.settings().assistants {
-        return Err(AppError::no("An admin turned off AI assistants for this pintu"));
+    if !app.settings().mcp {
+        return Err(AppError::no("An admin turned off MCP for this pintu"));
     }
     let name = auth::name(&b.name)?;
     if !DAYS.contains(&b.days) {
@@ -142,12 +142,12 @@ pub async fn add(State(app): State<AppState>, u: User, Json(b): Json<New>) -> Ap
                 (hash, u.id, &name, which, rights.text(), &u.ip, now, now + b.days * 86_400_000),
             )?;
             let id = c.last_insert_rowid();
-            let text = format!("Made the token \"{name}\" for an AI assistant. It may {}, for {} days", rights.words(), b.days);
+            let text = format!("Made the MCP token \"{name}\". It may {}, for {} days", rights.words(), b.days);
             audit::add(c, &u.who(), "token.new", On::Nothing, &text)?;
             Ok((id, text, u.id))
         })
         .await?;
-    notify::send(&app, vec![Message::to(user, "A token for an AI assistant was made with your account", format!("{text}. If this wasn't you, remove it in pintu under AI assistants and change your password."), "/assistants")]);
+    notify::send(&app, vec![Message::to(user, "An MCP token was made with your account", format!("{text}. If this wasn't you, remove it in pintu under MCP and change your password."), "/mcp")]);
     app.changed();
     Ok(Json(json!({ "id": id, "token": token, "url": format!("{}/mcp", app.base_url()) })))
 }
@@ -168,7 +168,7 @@ pub async fn remove(State(app): State<AppState>, u: User, Path(id): Path<i64>) -
                 return Ok(None);
             }
             audit::add(c, &u.who(), "token.remove", On::User(owner), format!("Removed the token \"{name}\" of {whose}"))?;
-            Ok(Some(Message::to(owner, "A token of yours was removed", format!("{} removed your token \"{name}\". The AI assistant that used it can't get into pintu anymore.", u.name), "/assistants")))
+            Ok(Some(Message::to(owner, "A token of yours was removed", format!("{} removed your token \"{name}\". The AI assistant that used it can't get into pintu anymore.", u.name), "/mcp")))
         })
         .await?;
     notify::send(&app, news.into_iter().collect());

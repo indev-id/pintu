@@ -4,13 +4,13 @@ import { menu, dialog, info } from './ui.js';
 import { live, changed } from './live.js';
 import { finder } from './list.js';
 import {
-  S, user, isAdmin, seesAll, mayGive, space, showSpace, go, page, head, bigHead, secHead, empty, table, adminButton, moreButton, kindIcon, kindName, letterPic, iconPic, faces, logos, person, who, minutes, plural, people, remove, STAGES, stageTag,
+  S, user, isAdmin, seesAll, mayGive, staying, space, showSpace, go, page, head, bigHead, secHead, empty, table, adminButton, moreButton, kindIcon, kindName, letterPic, iconPic, faces, logos, person, who, minutes, plural, people, remove, STAGES, stageTag,
 } from './common.js';
 import { pickList, pills, mailBox, mountMails, nameOf, each, byUser, byResource, byProvider } from './pick.js';
 import { requestList } from './requests.js';
 import { firstSteps } from './connect.js';
 import { resourceCard, cardButtons } from './resources.js';
-import { inviteDialog } from './team.js';
+import { inviteDialog, confirmPerson, notConfirmed } from './team.js';
 import { giveAccess } from './access.js';
 
 /** What someone gets right away: read, for 1 day. */
@@ -18,17 +18,25 @@ const starter = (x) => (x.minutes == null ? `${x.level}, for as long as they are
 
 // ------------------------------------------------------------------ switching between them, in the team view
 const ALL = html`<span class="pic gray">${ic('folder')}</span>`;
-/** On top of every page. Nobody sees it before there is a workspace to switch to. */
-export const spaceButton = () => {
-  const w = space(), any = S.me.spaces?.length;
-  return any ? html`<button type="button" class="space-b" id="space" aria-haspopup="menu" aria-expanded="false" aria-label="Workspace: ${w ? w.name : 'all of them'}">${w ? letterPic(w) : ALL}<span><b>${w ? w.name : 'All workspaces'}</b>${w && STAGES[w.stage] ? html`<small class="${STAGES[w.stage][1]}">${STAGES[w.stage][0]}</small>` : ''}</span>${ic('updown')}</button>` : html`<span id="space" hidden></span>`;
-};
+/** So many next to each other. The rest is in the menu at the end. */
+const SHOWN = 3;
+/** On the start page, above everything that it changes. Nobody sees it before there is a workspace to switch to. */
+export function spaceBar() {
+  const all = S.me.spaces || [], now = space(), first = all.slice(0, SHOWN);
+  if (!all.length) return '';
+  // The one that is chosen is always in sight.
+  if (now && !first.includes(now)) first[SHOWN - 1] = now;
+  const one = (id, name, pic, on, end = '') => html`<button type="button" class="${on ? 'on' : ''}" data-space="${id}" aria-pressed="${on}">${pic}<b>${name}</b>${end}</button>`;
+  const rest = all.length - first.length;
+  return html`<div class="spaces-b" role="group" aria-label="Workspace">${one(0, 'All workspaces', ALL, !now)}${first.map((w) => one(w.id, w.name, letterPic(w), w === now, stageTag(w)))}
+    <button type="button" class="more" id="space" aria-haspopup="menu" aria-expanded="false" aria-label="All workspaces, as a list">${rest ? `${rest} more` : ''}${ic(rest ? 'updown' : 'more')}</button></div>`;
+}
 export function spaceMenu(b) {
   const now = space()?.id ?? 0;
   menu(b, [{ label: 'All workspaces', pic: ALL, on: !now, act: () => showSpace(0) }, '-',
     ...S.me.spaces.map((w) => ({ label: w.name, pic: letterPic(w), end: stageTag(w), on: w.id === now, act: () => showSpace(w.id) })), '-',
-    now ? { label: space().manage ? 'People and resources in it' : 'Who and what is in it', icon: 'users', act: () => go(`/workspaces/${now}`) } : { label: 'Look at all workspaces', icon: 'list', act: () => go('/workspaces') },
-  ], { align: 'start', cls: 'spaces' });
+    { label: 'Who and what is in them', icon: 'list', act: () => go('/workspaces') },
+  ], { cls: 'spaces' });
 }
 
 // ------------------------------------------------------------------ all of them
@@ -67,12 +75,14 @@ const times = (now) => html`<option value="" ${raw(now == null ? 'selected' : ''
 const choose = (p, r) => {
   const c = p.resources.find((x) => x.id === r.id), others = r.workspaces.filter((x) => x.id !== p.id).map((x) => x.name);
   return html`<div class="thing" data-id="${r.id}" data-text="${`${r.name} ${kindName(r)} ${r.note}`.toLowerCase()}"><label><input type="checkbox" ${raw(c ? 'checked' : '')}>${kindIcon(r)}<span><b>${r.name}</b><small>${kindName(r)}${others.length ? `, also in ${others.join(', ')}` : ''}</small></span></label>
-    <div class="pair" ${raw(c ? '' : 'hidden')}><select name="level" aria-label="Starter access to ${r.name}"><option value="">They ask for it</option>${r.levels.map((l) => html`<option value="${l.name}" ${raw(c?.level === l.name ? 'selected' : '')}>Starts with ${l.name}</option>`)}</select>
+    <div class="pair" ${raw(c ? '' : 'hidden')}><select name="level" aria-label="Starter access to ${r.name}"><option value="">They ask for it</option>${c?.level && !r.levels.some((l) => l.name === c.level) ? html`<option value="${c.level}" selected>Starts with ${c.level}, not offered anymore</option>` : ''}${r.levels.map((l) => html`<option value="${l.name}" ${raw(c?.level === l.name ? 'selected' : '')}>Starts with ${l.name}</option>`)}</select>
       <span data-time ${raw(c?.level ? '' : 'hidden')}><select name="time" aria-label="For how long">${times(c?.level ? c.minutes : null)}</select></span></div></div>`;
 };
 /** What is in it, and what new people get of it right away. */
 async function editThings(p) {
-  const all = (await api('/resources')).filter((r) => !r.gone);
+  const got = await staying(api('/resources'));
+  if (!got) return;
+  const all = got.filter((r) => !r.gone), plain = (r) => ({ id: r.id, level: r.level, minutes: r.minutes });
   if (!all.length) return toast('There is nothing to add yet. Add an agent first.', 'err');
   const m = dialog({
     title: `What belongs to ${p.name}?`, sub: 'Only people in the workspace can see these and ask for them.', pic: letterPic(p), cls: 'wide', act: 'Save',
@@ -85,8 +95,8 @@ async function editThings(p) {
         return { id: +t.dataset.id, level, minutes: level && time ? +time : null };
       });
       // What the agent stopped guarding isn't shown here, and stays as it was.
-      const gone = p.resources.filter((r) => r.gone).map((r) => ({ id: r.id, level: r.level, minutes: r.minutes }));
-      await put(`/workspaces/${p.id}/resources`, { resources: [...chosen, ...gone] });
+      const gone = p.resources.filter((r) => r.gone).map(plain);
+      await put(`/workspaces/${p.id}/resources`, { resources: [...chosen, ...gone], was: p.resources.map(plain) });
       return 'Saved';
     },
   });
@@ -94,7 +104,9 @@ async function editThings(p) {
   on(m.el, 'change', '[name=level]', (_, s) => { $('[data-time]', s.closest('.pair')).hidden = !s.value; });
 }
 async function addPeople(p) {
-  const others = (await api('/users')).filter((u) => !p.members.some((m) => m.id === u.id)), starts = p.resources.filter((r) => r.level && !r.gone);
+  const got = await staying(api('/users'));
+  if (!got) return;
+  const others = got.filter((u) => !p.members.some((m) => m.id === u.id)), starts = p.resources.filter((r) => r.level && !r.gone);
   const list = others.map((u) => ({ id: u.id, label: u.name, note: u.email, icon: avatar(u.name, u.id, 'sm') }));
   const m = dialog({
     title: `Add people to ${p.name}`, pic: letterPic(p), act: 'Add',
@@ -134,8 +146,9 @@ function memberMenu(b, p, m) {
   const again = async () => { await post(`/workspaces/${p.id}/members`, { users: [m.id] }); toast('They have what new people get'); changed(); };
   menu(b, [seesAll() ? { label: 'See this person', icon: 'user', href: `/team/${m.id}` } : null,
     !m.me && mayGive() ? { label: 'Give access', icon: 'key', act: () => giveAccess(null, m.id) } : null,
+    m.unconfirmed && user().role === 'admin' ? { label: 'Confirm this person', icon: 'check', act: () => confirmPerson(m) } : null,
     isAdmin() && starts && !m.me ? { label: 'Give starter access again', icon: 'key', act: again } : null,
-    m.manager ? { label: m.me ? 'Stop managing' : 'Not a manager anymore', icon: 'shield', act: () => setManager(p, m, false) } : { label: 'Make a manager', icon: 'shield', act: () => setManager(p, m, true) }, '-',
+    m.manager ? { label: m.me ? 'Stop managing' : 'Not a manager anymore', icon: 'shield', act: () => setManager(p, m, false) } : m.unconfirmed && user().role !== 'admin' ? null : { label: 'Make a manager', icon: 'shield', act: () => setManager(p, m, true) }, '-',
     { label: m.me ? 'Leave the workspace' : 'Take out of the workspace', icon: 'x', danger: true, act: () => takeOut(p, m) }]);
 }
 
@@ -150,11 +163,16 @@ function came(p, r) {
       ${r.refused.map((x) => come(html`<span class="avatar sm none">${ic('x')}</span>`, x.email, `This address ${x.why}`, 'warn'))}</div>`,
   });
 }
+const whoComes = () => {
+  if (user().role === 'admin') return S.me.mail ? 'Whoever is not in pintu yet gets an invitation.' : 'Whoever is not in pintu yet gets a link, which you pass on. This pintu can\'t send email.';
+  if (!S.me.managers_invite) return 'They have to be in pintu already.';
+  return S.me.mail ? 'Whoever is not in pintu yet gets an invitation.' : 'They have to be in pintu already, because this pintu can\'t send email.';
+};
 /** By address, so a manager doesn't need a list of everyone who is here. */
 function bringIn(p) {
   const starts = p.resources.filter((r) => r.level && !r.gone);
   const m = dialog({
-    title: `Bring people into ${p.name}`, sub: S.me.managers_invite ? 'Whoever is not in pintu yet gets an invitation.' : 'They have to be in pintu already.', pic: letterPic(p), cls: 'asking', act: 'Bring them in', foot: html`<small data-n></small>`,
+    title: `Bring people into ${p.name}`, sub: whoComes(), pic: letterPic(p), cls: 'asking', act: 'Bring them in', foot: html`<small data-n></small>`,
     body: html`${field('Email addresses', mailBox(), 'Press Enter after each one, or paste a whole list.')}
       ${starts.length ? html`<div class="gets"><b>They get right away</b><ul>${starts.map((r) => html`<li>${kindIcon(r)}<span>${r.name}</span><small>${starter(r)}</small></li>`)}</ul></div>` : html`<p class="hint">They see what is in the workspace, and ask for what they need.</p>`}`,
     send: async () => {
@@ -173,7 +191,7 @@ function bringIn(p) {
 const step = (yes, what) => html`<span class="step ${yes ? 'yes' : ''}" title="${what}: ${yes ? 'done' : 'not yet'}">${yes ? ic('check') : ''}${what}</span>`;
 const isReady = (m) => m.progress.two_factor && m.progress.computer && m.progress.used;
 const manages = html`<span class="tag h7">Manager</span>`;
-const memberRow = (p) => (m) => html`<tr><td><span class="row">${who(m, m.me ? `${m.email} (you)` : m.email)}${m.manager ? manages : ''}</span></td><td><span class="stepline">${step(m.progress.two_factor, 'App')}${step(m.progress.computer, 'Computer')}${step(m.progress.used, 'First use')}</span></td>
+const memberRow = (p) => (m) => html`<tr><td><span class="row">${who(m, m.me ? `${m.email} (you)` : m.email)}${m.manager ? manages : ''}${m.unconfirmed ? notConfirmed : ''}</span></td><td><span class="stepline">${step(m.progress.two_factor, 'App')}${step(m.progress.computer, 'Computer')}${step(m.progress.used, 'First use')}</span></td>
   <td>${m.access ? plural(m.access, 'right') : html`<span class="faint">None yet</span>`}</td><td>${ago(m.added_at)}</td><td class="actions">${p.manage ? moreButton(`data-m="${m.id}"`, m.name) : ''}</td></tr>`;
 const inviteRow = (p) => (i) => html`<tr><td><span class="who-c"><span class="avatar sm none">${ic('mail')}</span><span><b>${i.email}</b><small>Invited as ${i.role}</small></span></span></td>
   <td colspan="3"><span class="faint">Starts here once they join, until ${dateOnly(i.expires_at)}</span></td><td class="actions">${isAdmin() || (p.manage && i.role === 'member') ? html`<button type="button" class="btn sm" data-un="${i.id}">Take back</button>` : ''}</td></tr>`;

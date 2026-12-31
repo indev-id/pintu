@@ -44,7 +44,7 @@ SECTIONS = [
     ("New: two looks, workspaces, managers and pictures", [
         ("The admin panel, to set up and look back. You can't give access in there. The switch is at the bottom of the menu", [("As Anna", pintu("/"))]),
         ("The team view, to ask, approve and give. Members only have this one", [("As Budi", pintu("/", "budi"))]),
-        ("Switch between workspaces, on top of the page. Production has a red mark", [("As Budi", pintu("/", "budi"))]),
+        ("Switch between workspaces, at the top of the page. Production has a red mark", [("As Budi", pintu("/", "budi"))]),
         ("A manager looks after a workspace: brings people in, takes them out, gives access", [("As Cici, Webshop", pintu(f"/workspaces/{P['webshop']}", "cici")), ("As Eko, Webshop testing", pintu(f"/workspaces/{P['testing']}", "eko")), ("As Budi, who doesn't", pintu(f"/workspaces/{P['webshop']}", "budi"))]),
         ("Waits for the manager of the workspace", [("As Eko, who can approve it", request("manager", "eko")), ("As Budi, who asked", request("manager", "budi"))]),
         ("A manager said yes, now an admin", [("As Hadi", request("manager2", "hadi"))]),
@@ -110,8 +110,8 @@ SECTIONS = [
         ("Agents: works, switched off, never started", [("Agents", pintu("/agents"))]),
         ("The steps to guard each provider", [("Guard something", pintu("/agents/guard"))]),
     ]),
-    ("AI assistants", [
-        ("Personal tokens, and how to connect Claude Code, Cursor, VS Code, Codex or Gemini CLI", [("As Budi", pintu("/assistants", "budi")), ("As Eko, only to look", pintu("/assistants", "eko")), ("As Anna, sees everyone", pintu("/assistants"))]),
+    ("MCP, for AI assistants", [
+        ("Personal tokens, and how to connect Claude Code, Cursor, VS Code, Codex or Gemini CLI", [("As Budi", pintu("/mcp", "budi")), ("As Eko, only to look", pintu("/mcp", "eko")), ("As Anna, sees everyone", pintu("/mcp"))]),
         ("A request that came from an assistant", [("As Cici, who can approve it", request("assistant", "cici")), ("As Budi", request("assistant", "budi"))]),
         ("The tokens of someone else, and turning all of it off", [("Budi", pintu(f"/team/{U['budi']}")), ("Settings", pintu("/settings"))]),
     ]),

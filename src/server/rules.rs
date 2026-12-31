@@ -84,6 +84,9 @@ pub struct Person {
     pub name: String,
     pub email: String,
     pub role: Role,
+    /// The manager who invited them, as long as no admin has said that they are real. Otherwise a manager could invite
+    /// themselves under another name, and give that one everything.
+    pub brought_by: Option<i64>,
 }
 
 pub struct Team {
@@ -111,14 +114,14 @@ pub struct People {
 impl People {
     pub fn load(c: &Connection) -> ApiResult<People> {
         let mut p = People::default();
-        let mut q = c.prepare_cached("SELECT id,name,email,role FROM users WHERE removed=0")?;
-        for r in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?)))? {
-            let (id, name, email, role) = r?;
+        let mut q = c.prepare_cached("SELECT id,name,email,role,brought_by FROM users WHERE removed=0")?;
+        for r in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?, r.get(4)?)))? {
+            let (id, name, email, role, brought_by) = r?;
             let role = Role::parse(&role).ok_or_else(|| AppError::Internal(format!("{email} has the unknown role {role}")))?;
             if role == Role::Admin {
                 p.admins.insert(id);
             }
-            p.all.insert(id, Person { name, email, role });
+            p.all.insert(id, Person { name, email, role, brought_by });
         }
         let mut q = c.prepare_cached("SELECT id,name FROM teams")?;
         for r in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
@@ -164,6 +167,10 @@ impl People {
     pub fn sees_all(&self, id: i64) -> bool {
         self.all.get(&id).is_some_and(|p| p.role != Role::Member)
     }
+    /// Whose yes doesn't count for this person: their own, and that of the manager who brought them in.
+    fn biased(&self, asks: i64) -> [Option<i64>; 2] {
+        [Some(asks), self.all.get(&asks).and_then(|p| p.brought_by)]
+    }
     pub fn in_team(&self, team: i64, user: i64) -> bool {
         self.teams.get(&team).is_some_and(|t| t.members.contains(&user))
     }
@@ -180,12 +187,13 @@ impl People {
     pub fn flow(&self, steps: &[Step], asks: Option<i64>, faces: bool) -> Vec<Value> {
         /// Enough to see who that is. A team can have hundreds.
         const SHOWN: usize = 50;
+        let out = asks.map_or([None; 2], |a| self.biased(a));
         let named = |n: &Named| {
             let mut v = json!({ "kind": n.kind, "id": n.id, "name": self.label(n) });
             if faces {
                 let all = self.of(n);
                 v["you"] = json!(asks.is_some_and(|a| all.contains(&a)));
-                let mut p: Vec<_> = all.into_iter().filter(|p| Some(*p) != asks).filter_map(|p| self.all.get(&p).map(|x| (&x.name, &x.email, p))).collect();
+                let mut p: Vec<_> = all.into_iter().filter(|p| !out.contains(&Some(*p))).filter_map(|p| self.all.get(&p).map(|x| (&x.name, &x.email, p))).collect();
                 p.sort_by_key(|x| (x.0.to_lowercase(), x.2));
                 v["count"] = json!(p.len());
                 v["people"] = p.into_iter().take(SHOWN).map(|(name, email, id)| json!({ "id": id, "name": name, "email": email })).collect();
@@ -242,7 +250,7 @@ impl<'a> Progress<'a> {
             }
         }
         for s in &mut slots {
-            s.who.remove(&requester);
+            s.who.retain(|p| !people.biased(requester).contains(&Some(*p)));
         }
         Progress { people, requester, levels: steps.len(), slots, given }
     }
@@ -305,6 +313,9 @@ impl<'a> Progress<'a> {
     pub fn refuse(&self, person: i64) -> Option<&'static str> {
         if person == self.requester {
             return Some("You can't approve your own request");
+        }
+        if self.people.biased(self.requester).contains(&Some(person)) {
+            return Some("You invited them, so your yes counts once an admin has confirmed that they are real");
         }
         if self.given.iter().any(|g| g.1 == person) {
             return Some("You already approved this request");
@@ -428,7 +439,7 @@ mod tests {
     fn people() -> People {
         let mut p = People::default();
         for i in 1..=6 {
-            p.all.insert(i, Person { name: format!("P{i}"), email: format!("p{i}@x.id"), role: Role::Member });
+            p.all.insert(i, Person { name: format!("P{i}"), email: format!("p{i}@x.id"), role: Role::Member, brought_by: None });
         }
         p.admins = [1, 2].into();
         p.teams.insert(1, Team { name: "Security".into(), members: [2, 3].into() });
@@ -519,7 +530,7 @@ mod tests {
         let mut p = people();
         let everyone: HashSet<i64> = (1..=3000).collect();
         for i in &everyone {
-            p.all.insert(*i, Person { name: format!("P{i}"), email: String::new(), role: Role::Member });
+            p.all.insert(*i, Person { name: format!("P{i}"), email: String::new(), role: Role::Member, brought_by: None });
         }
         p.teams.insert(2, Team { name: "Everyone".into(), members: everyone });
         let all = Named { kind: Sort::Team, id: 2 };

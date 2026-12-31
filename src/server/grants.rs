@@ -108,6 +108,8 @@ pub async fn list(State(app): State<AppState>, u: User, Query(s): Query<Scope>) 
         .read(move |c| {
             let now = now_ms();
             let mine = (!s.everyone(c, &u)?).then_some(u.id);
+            // Workspaces that someone isn't in have names that are none of their business.
+            let me = u.id;
             let part = |over: bool| -> ApiResult<Vec<Value>> {
                 let w = Where::default()
                     .maybe("g.user_id=?", mine)
@@ -117,18 +119,21 @@ pub async fn list(State(app): State<AppState>, u: User, Query(s): Query<Scope>) 
                     .maybe(IN_IT, s.workspace.filter(|_| !u.sees_all()))
                     .and(if over { "NOT (g.status='active' AND COALESCE(g.expires_at,9e18)>?)" } else { "g.status='active' AND COALESCE(g.expires_at,9e18)>?" }, now);
                 let mut q = c.prepare_cached(&format!(
-                    "SELECT g.id,g.level,g.status,g.otp,g.request_id,g.note,g.created_at,g.expires_at,g.ended_at,u.id AS user_id,u.name AS user,u.email,r.id AS resource_id,r.name AS resource,r.kind,{BRAND} AS brand,
-                       r.agent_id,r.gone,json_extract(r.info,'$.direct') AS direct,(SELECT name FROM users WHERE id=g.given_by) AS given_by,(SELECT name FROM workspaces WHERE id=g.workspace_id) AS workspace
+                    "SELECT g.id,g.level,g.status,g.otp,g.request_id,g.note,g.workspace_id,g.created_at,g.expires_at,g.ended_at,u.id AS user_id,u.name AS user,u.email,r.id AS resource_id,r.name AS resource,r.kind,{BRAND} AS brand,
+                       r.agent_id,r.gone,json_extract(r.info,'$.direct') AS direct,(SELECT name FROM users WHERE id=g.given_by) AS given_by,(SELECT name FROM workspaces w WHERE id=g.workspace_id AND ({} OR g.user_id={me} OR EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=w.id AND user_id={me}))) AS workspace
                      FROM grants g JOIN users u ON u.id=g.user_id JOIN resources r ON r.id=g.resource_id {} ORDER BY g.id DESC {}",
+                    u.sees_all(),
                     w.sql(),
                     if over { format!("LIMIT {PAST}") } else { String::new() }
                 ))?;
                 let v = q
                     .query_map(w.values(), |r| {
                         let status: String = r.get("status")?;
+                        // The note says the name too.
+                        let elsewhere = r.get::<_, Option<i64>>("workspace_id")?.is_some() && r.get::<_, Option<String>>("workspace")?.is_none();
                         Ok(json!({
                             "id": r.get::<_, i64>("id")?, "level": r.get::<_, String>("level")?, "status": if over && status == "active" { "expired" } else { &status }, "otp": r.get::<_, bool>("otp")?,
-                            "request_id": r.get::<_, Option<i64>>("request_id")?, "note": r.get::<_, String>("note")?,
+                            "request_id": r.get::<_, Option<i64>>("request_id")?, "note": if elsewhere { "Starter access of another workspace".into() } else { r.get::<_, String>("note")? },
                             "created_at": r.get::<_, i64>("created_at")?, "expires_at": r.get::<_, Option<i64>>("expires_at")?, "ended_at": r.get::<_, Option<i64>>("ended_at")?,
                             "user": { "id": r.get::<_, i64>("user_id")?, "name": r.get::<_, String>("user")?, "email": r.get::<_, String>("email")? },
                             "resource": { "id": r.get::<_, i64>("resource_id")?, "name": r.get::<_, String>("resource")?, "kind": r.get::<_, String>("kind")?, "brand": r.get::<_, String>("brand")? },
@@ -179,11 +184,18 @@ pub async fn give(State(app): State<AppState>, u: User, Json(b): Json<Give>) -> 
             it.offers(&b.level)?;
             let (name, email) = people.all.get(&b.user_id).map(|p| (p.name.clone(), p.email.clone())).ok_or(AppError::NotFound)?;
             let (note, minutes, rule) = (plain_note(&b.note), b.minutes.filter(|_| !b.permanent), resources::rule_of(c, &it, &b.level)?);
+            // It counts as a yes, so it needs what a yes needs.
+            if rule.otp_approve && !rule.steps.is_empty() && !u.two_factor {
+                return Err(AppError::Need("enroll", "Giving this needs an authenticator app. Set it up in your profile".into()));
+            }
             // Whoever sets the rules can also give more time than they allow. Everyone sees it in the audit log.
             if u.role != Role::Admin {
                 rule.allows(minutes)?;
             }
             if requests::enough(&rule, &people, b.user_id, u.id).is_some() {
+                if u.role != Role::Admin && !a.by_ask.hit(&u.id.to_string()) {
+                    return Err(AppError::TooMany("That is a lot of requests. Wait an hour".into()));
+                }
                 let mut out = vec![];
                 let new = requests::New { resource: b.resource, level: b.level, minutes, reason: note };
                 let (id, done) = requests::submit(c, &a, &u, Some(b.user_id), new, &mut out)?;

@@ -4,7 +4,7 @@ import { menu, dialog, codeBlock } from './ui.js';
 import { live } from './live.js';
 import { finder } from './list.js';
 import {
-  user, isAdmin, seesAll, mayGiveThis, page, head, bigHead, secHead, empty, note, moreButton, kindIcon, kindName, letterPic, iconPic, levelTag, who, left, soonOver, minutes, people, command, remove, recordedTag,
+  user, isAdmin, seesAll, staying, mayGiveThis, page, head, bigHead, secHead, empty, note, moreButton, kindIcon, kindName, letterPic, iconPic, levelTag, who, left, soonOver, minutes, people, command, remove, recordedTag,
 } from './common.js';
 import { each, choice, byProvider, byWorkspace, tiles, pickList } from './pick.js';
 import { chain } from './flow.js';
@@ -99,7 +99,9 @@ export async function viewResources({ root }) {
 
 // ------------------------------------------------------------------ who can have it
 async function editResource(r) {
-  const [rules, teams] = await Promise.all([api('/rules'), api('/teams')]), standard = rules.find((x) => x.is_default);
+  const got = await staying(Promise.all([api('/rules'), api('/teams')]));
+  if (!got) return;
+  const [rules, teams] = got, standard = rules.find((x) => x.is_default);
   const row = (key, label, none) => html`<div class="rule-r"><div class="lbl">${label}</div><div><select name="rule-${key}" aria-label="Rule for ${key === '*' ? 'every level' : key}"><option value="">${none}</option>
     ${rules.map((x) => choice(x.id, x.name, { pic: iconPic('shield', 'h7'), sub: summary(x), on: r.rules[key] === x.id }))}</select><div data-flow="${key}"></div></div></div>`;
   const several = r.levels.length > 1, inWorkspaces = r.workspaces.map((p, i) => html`${i ? ', ' : ''}<b>${p.name}</b>`);

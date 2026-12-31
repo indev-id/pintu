@@ -111,12 +111,12 @@ pub async fn users(State(app): State<AppState>, _: Overseer) -> ApiResult<Json<V
     app.db
         .read(|c| {
             let mut q = c.prepare_cached(
-                "SELECT u.id,u.email,u.name,u.role,u.totp<>'',u.created_at,u.last_login_at,COUNT(g.id) FROM users u LEFT JOIN grants g ON g.user_id=u.id AND g.status='active'
+                "SELECT u.id,u.email,u.name,u.role,u.totp<>'',u.created_at,u.last_login_at,COUNT(g.id),(SELECT name FROM users WHERE id=u.brought_by) FROM users u LEFT JOIN grants g ON g.user_id=u.id AND g.status='active'
                  WHERE u.removed=0 GROUP BY u.id ORDER BY u.name COLLATE NOCASE",
             )?;
             let v: Vec<Value> = q
                 .query_map([], |r| {
-                    Ok(json!({ "id": r.get::<_, i64>(0)?, "email": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "role": r.get::<_, String>(3)?, "two_factor": r.get::<_, bool>(4)?, "created_at": r.get::<_, i64>(5)?, "last_login_at": r.get::<_, Option<i64>>(6)?, "grants": r.get::<_, i64>(7)? }))
+                    Ok(json!({ "id": r.get::<_, i64>(0)?, "email": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "role": r.get::<_, String>(3)?, "two_factor": r.get::<_, bool>(4)?, "created_at": r.get::<_, i64>(5)?, "last_login_at": r.get::<_, Option<i64>>(6)?, "grants": r.get::<_, i64>(7)?, "brought_by": r.get::<_, Option<String>>(8)? }))
                 })?
                 .collect::<Result<_, _>>()?;
             Ok(Json(json!(v)))
@@ -149,7 +149,8 @@ pub async fn edit_user(State(app): State<AppState>, Admin(u): Admin, Path(id): P
             if role != Role::Admin {
                 not_the_last(c, id)?;
             }
-            c.execute("UPDATE users SET role=? WHERE id=?", (role.as_str(), id))?;
+            // An admin who gives them a role knows them.
+            c.execute("UPDATE users SET role=?, brought_by=NULL WHERE id=?", (role.as_str(), id))?;
             let text = format!("Made {} {}", who.name, role.with_article());
             audit::add(c, &u.who(), "user.role", On::User(id), &text)?;
             let mut out = requests::tidy(c, &a, &u.who())?;
@@ -157,6 +158,29 @@ pub async fn edit_user(State(app): State<AppState>, Admin(u): Admin, Path(id): P
                 out.extend(notify::admins(&people, u.id, format!("{} made someone an admin", u.name), format!("{text}. An admin can change the rules and who has access."), "/team"));
             }
             Ok(out)
+        })
+        .await?;
+    notify::send(&app, out);
+    app.changed();
+    Ok(DONE)
+}
+
+/// An admin says that someone who was invited by a manager is a real person, and not that manager under another name.
+pub async fn confirm_user(State(app): State<AppState>, Admin(u): Admin, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    app.confirm(&u, false).await?;
+    let a = app.clone();
+    let out = app
+        .db
+        .write(move |c| {
+            let people = People::load(c)?;
+            let who = people.all.get(&id).ok_or(AppError::NotFound)?;
+            if who.brought_by.is_none() {
+                return Ok(vec![]);
+            }
+            c.execute("UPDATE users SET brought_by=NULL WHERE id=?", [id])?;
+            audit::add(c, &u.who(), "user.confirm", On::User(id), format!("Confirmed that {} is a real person", who.name))?;
+            // Someone else can decide now about what waits.
+            requests::tidy(c, &a, &u.who())
         })
         .await?;
     notify::send(&app, out);

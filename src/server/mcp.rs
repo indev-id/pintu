@@ -7,7 +7,7 @@
 use super::auth::Ip;
 use super::error::AppError;
 use super::tokens::{self, Assistant};
-use super::{tools, App, AppState};
+use super::{assets, tools, App, AppState};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -93,11 +93,11 @@ async fn enter(app: &AppState, ip: String, h: &HeaderMap) -> Result<Assistant, R
     if !text(h, "content-type").is_some_and(|t| t.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json")) {
         return Err(no(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Send application/json".into()));
     }
-    if !app.settings().assistants {
-        return Err(no(StatusCode::FORBIDDEN, "An admin turned off AI assistants for this pintu".into()));
+    if !app.settings().mcp {
+        return Err(no(StatusCode::FORBIDDEN, "An admin turned off MCP for this pintu".into()));
     }
     let who = tokens::assistant(app, h, ip).await.map_err(|e| match e {
-        AppError::Unauthorized => no(StatusCode::UNAUTHORIZED, format!("This needs a personal token that is still good. The person can make one at {}/assistants", app.base_url())),
+        AppError::Unauthorized => no(StatusCode::UNAUTHORIZED, format!("This needs a personal token that is still good. The person can make one at {}/mcp", app.base_url())),
         e => trouble(e),
     })?;
     if !app.by_mcp.hit(&who.user.session) {
@@ -253,9 +253,14 @@ fn about(app: &App) -> Value {
     })
 }
 
-/// Someone opened the address in a browser, or a program wants to listen, which nothing here needs.
+/// The same address in a browser is the page with someone's tokens. A program that wants to listen gets a no: nothing here needs it.
+pub async fn page(State(app): State<AppState>, h: HeaderMap) -> Response {
+    let mut res = if text(&h, "accept").is_some_and(|a| a.contains("text/html")) { assets::spa(State(app)).await } else { only_post(State(app)).await };
+    res.headers_mut().append(header::VARY, HeaderValue::from_static("accept"));
+    res
+}
 pub async fn only_post(State(app): State<AppState>) -> Response {
-    let text = format!("This address is for AI assistants. Connect yours at {}/assistants\n", app.base_url());
+    let text = format!("AI assistants send their messages here. Open {}/mcp in a browser to connect yours\n", app.base_url());
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")], text).into_response()
 }
 

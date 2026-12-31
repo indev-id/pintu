@@ -95,13 +95,15 @@ and settings. Without the key it is only noise. Passwords, tokens and secrets ar
   backup that got lost. It doesn't protect against someone who has both files. If you have a secret store, give pintu the key from there
   as `PINTU_KEY`, and it isn't on the disk at all.
 - Up to 0.2.0 the file was a plain one, with only the secrets sealed. pintu encrypts it by itself at the first start. It needs about as much free
-  space as the database is large. Older versions can't open it afterwards, so make a backup before you upgrade.
+  space as the database is large. Older versions can't open it afterwards, so make a backup before you upgrade. If the
+  key doesn't fit or the disk is full, it stops and leaves the file as it was.
 - What was once written to a disk can stay in its free space for a while. If that matters to you, encrypt the disk too, and delete old backups
   that are still plain.
 
 ## Upgrade and remove
 
-Run the install command again to upgrade. Upgrade the server first, then the agents. To remove:
+Run the install command again to upgrade. Upgrade the server first, then the agents: an older server doesn't know the new kinds of a newer
+agent, and up to 0.2.0 it then turns the whole agent away. To remove:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/indev-id/pintu/main/install.sh | sudo sh -s -- uninstall

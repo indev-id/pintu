@@ -50,7 +50,7 @@ const row = (l) => {
 };
 
 const ABOUT = [
-  ['access', 'Using access'], ['recording', 'Recordings'], ['grant', 'Giving access'], ['request', 'Requests'], ['login', 'Sign-ins'], ['otp', 'Wrong one-time codes'], ['token', 'AI assistants'], ['user', 'People'], ['team', 'Teams'], ['workspace', 'Workspaces'],
+  ['access', 'Using access'], ['recording', 'Recordings'], ['grant', 'Giving access'], ['request', 'Requests'], ['login', 'Sign-ins'], ['otp', 'Wrong one-time codes'], ['token', 'MCP tokens'], ['user', 'People'], ['team', 'Teams'], ['workspace', 'Workspaces'],
   ['resource', 'Resources'], ['rule', 'Rules'], ['agent', 'Agents'], ['settings', 'Settings'],
 ];
 /** Read the whole log again, and say whether every line is still what it was. */

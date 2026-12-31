@@ -153,10 +153,10 @@ pintu approve 42                        # say yes to someone else
 The port stays the same each time, so you can save it in your database program and only paste the new password.
 [All about the command line](docs/client.md)
 
-## With an AI assistant
+## With an AI assistant, over MCP
 
-Claude Code, Cursor, VS Code, Codex and Gemini CLI can look things up and ask for access in your name. Under **AI
-assistants**, make a personal token, and paste the line it shows. Then just say what you need:
+Claude Code, Cursor, VS Code, Codex and Gemini CLI can look things up and ask for access in your name. Under
+**MCP**, make a personal token, and paste the line it shows. Then just say what you need:
 
 > I need to look something up in the orders database. Ask for access for one hour.
 
@@ -310,7 +310,7 @@ and read [what it protects against, and what not](SECURITY.md).
 [Rules and codes](docs/approvals.md) ·
 [Workspaces](docs/workspaces.md) ·
 [Command line](docs/client.md) ·
-[AI assistants](docs/mcp.md) ·
+[MCP](docs/mcp.md) ·
 [Slack, email and webhooks](docs/messages.md) ·
 [Recordings](docs/recordings.md) ·
 [Metrics and history](docs/metrics.md) ·

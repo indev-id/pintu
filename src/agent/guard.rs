@@ -36,6 +36,21 @@ async fn turn(r: &Guarded) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
     Ok(Some(one.lock_owned().await))
 }
 
+/// There already is an account with this name, from someone else. It is not ours to remove.
+#[derive(Debug)]
+pub struct Taken(pub String);
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "there already is an account called {}. If two pintu servers share this place, give one of the agents another prefix", self.0)
+    }
+}
+impl std::error::Error for Taken {}
+
+/// Did it fail only because the answer took too long? Then it can still happen later.
+pub fn is_late(e: &anyhow::Error) -> bool {
+    e.chain().any(|x| x.is::<tokio::time::error::Elapsed>() || x.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout))
+}
+
 pub async fn create(r: &Guarded, s: &Start, account: &str, key: &str, state: &std::path::Path) -> Result<Credentials> {
     let _turn = tokio::time::timeout(Duration::from_secs(8), turn(r)).await.context("the database is busy with others")??;
     let password = pintu_core::random_password();

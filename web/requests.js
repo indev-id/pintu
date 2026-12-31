@@ -4,7 +4,7 @@ import { dialog } from './ui.js';
 import { live, changed } from './live.js';
 import { serverList } from './list.js';
 import {
-  user, overseer, seesAll, go, minutes, firstName, page, head, empty, note, chip, brand, kindIcon, stackIcon, who,
+  user, overseer, seesAll, staying, go, minutes, firstName, page, head, empty, note, chip, brand, kindIcon, stackIcon, who,
 } from './common.js';
 import { levelTiles, timePills, askedTime, endOf, askIdeas, resourceOptions, workspaceOptions, userOptions } from './pick.js';
 import { way, asPerson, asResource, chain, workflow, wfEnd } from './flow.js';
@@ -12,7 +12,8 @@ import { way, asPerson, asResource, chain, workflow, wfEnd } from './flow.js';
 // ------------------------------------------------------------------ asking
 /** Everything about asking in one place: what, how long, why, and who will decide about it. */
 export async function askFor(r, wanted) {
-  const deciders = await api(`/resources/${r.id}/deciders`);
+  const deciders = await staying(api(`/resources/${r.id}/deciders`));
+  if (!deciders) return;
   let level = r.levels.find((l) => l.name === wanted) || r.levels[0], time = '';
   const m = dialog({
     title: `Request access to ${r.name}`, cls: 'asking', act: 'Request access', foot: html`<small data-then></small>`, banner: raw('<div data-way></div>'),
@@ -111,7 +112,7 @@ export async function viewHistory({ root }) {
 
 // ------------------------------------------------------------------ one of them
 const VIA = { code: 'with a code they passed on', slack: 'from Slack', cli: 'on the command line' };
-const ASKED_VIA = { slack: ' from Slack', cli: ' on the command line', mcp: ' through an AI assistant' };
+const ASKED_VIA = { slack: ' from Slack', cli: ' on the command line', mcp: ' over MCP' };
 const CLOSED = { denied: 'Closed', expired: 'Nobody decided in time', cancelled: 'Taken back' };
 const name = (r) => (r.mine ? 'You' : r.user.name);
 /** Who asked. That can be someone else than who gets it. */

@@ -1,12 +1,12 @@
 // pintu: people. Who can sign in, what they do here, and which teams they are in.
-import { html, raw, $, on, api, post, put, del, confirmDialog, busy, ago, dateOnly, avatar, ic, field, opt, cap, hue } from './lib.js';
+import { html, raw, $, on, api, post, put, del, confirmDialog, toast, busy, ago, dateOnly, avatar, ic, field, opt, cap, hue } from './lib.js';
 import { menu, dialog, info } from './ui.js';
 import { live, changed } from './live.js';
 import { finder } from './list.js';
 import {
-  isAdmin, page, head, bigHead, secHead, empty, table, tabs, adminButton, moreButton, copyLine, kindIcon, kindName, letterPic, iconPic, faces, who, thing, people, minutes, remove,
+  isAdmin, staying, note, page, head, bigHead, secHead, empty, table, tabs, adminButton, moreButton, copyLine, kindIcon, kindName, letterPic, iconPic, faces, who, thing, people, minutes, remove,
 } from './common.js';
-import { tokenCards, dropToken } from './assistants.js';
+import { tokenCards, dropToken } from './mcp.js';
 import { each, tiles, pickList, workspaceChoice, mailBox, mountMails, nameOf } from './pick.js';
 import { inUse, accessNow, useRow, grantTable } from './access.js';
 import { requestList } from './requests.js';
@@ -41,7 +41,8 @@ const startsWith = (p) => {
 };
 /** Invite people, as many as you like. `workspace` is the one they start in. */
 export async function inviteDialog(workspace = 0) {
-  const workspaces = await api('/workspaces');
+  const workspaces = await staying(api('/workspaces'));
+  if (!workspaces) return;
   const m = dialog({
     title: 'Invite people', sub: 'Each gets a link of their own to choose a password.', pic: iconPic('userPlus', 'h0'), cls: 'asking', act: 'Invite', foot: html`<small data-n></small>`,
     body: html`${field('Email addresses', mailBox(), 'Press Enter after each one, or paste a whole list.')}
@@ -76,7 +77,15 @@ async function resetLink(u) {
   if (r.sent) return info({ title: 'The link is on its way', body: html`<p class="muted">It went to ${r.email}, and only there. It works once, for three days.</p>` });
   info({ title: 'Pass this on', body: html`<p class="muted">No message could be sent. Give this only to ${u.name}: whoever has it can act as them. It works once, for three days.</p>${copyLine(r.link, { what: 'the link' })}` });
 }
+export const notConfirmed = html`<span class="chip identified" title="A manager invited them. An admin still has to confirm that they are a real person.">Not confirmed</span>`;
+/** Someone that a manager invited could be that manager under another name, until an admin says that they aren't. */
+export async function confirmPerson(u) {
+  const by = u.brought_by || 'A manager';
+  if (!await confirmDialog({ title: `Is ${u.name} a real person?`, body: `${by} invited ${u.email}. Confirm them if you know them. From then on, the yes of whoever invited them counts for them too, and they can become a manager.`, confirm: 'Yes, confirm', danger: false })) return;
+  await post(`/users/${u.id}/confirm`); toast(`${u.name} is confirmed`); changed();
+}
 const personMenu = (b, u) => menu(b, [
+  u.brought_by ? { label: 'Confirm this person', icon: 'check', act: () => confirmPerson(u) } : null,
   { label: 'Change role', icon: 'shield', act: () => dialog({ title: `What does ${u.name} do here?`, sub: u.email, pic: avatar(u.name, u.id), body: roleTiles(u.role), act: 'Save', send: async (d) => { await put(`/users/${u.id}`, d); return 'Saved'; } }) },
   { label: 'New password link', icon: 'key', act: () => resetLink(u) },
   { label: 'Remove', icon: 'trash', danger: true, act: () => remove(`/users/${u.id}`, { title: `Remove ${u.name}?`, body: 'All their access ends right away, and they are signed out everywhere.' }) },
@@ -90,13 +99,13 @@ const editTeam = (t, everyone) => dialog({
 
 const openLink = (i) => html`<tr><td><span class="who-c"><span class="avatar sm none">${ic(i.reset ? 'key' : 'mail')}</span><span><b>${i.email}</b><small>${i.reset ? `Can choose a new password until ${dateOnly(i.expires_at)}` : `Invited, until ${dateOnly(i.expires_at)}`}${i.by ? `, by ${i.by}` : ''}${i.workspace ? `. Starts in ${i.workspace}` : ''}</small></span></span></td>
   <td>${i.reset ? '' : cap(i.role)}</td><td class="actions" colspan="5"><button type="button" class="btn sm" data-un="${i.id}">Take back</button></td></tr>`;
-const personRow = (u) => html`<tr><td>${who(u)}</td><td>${cap(u.role)}</td><td>${u.in.map((t) => html`<span class="tag h${hue(t.name)}">${t.name}</span> `)}</td><td>${u.two_factor ? 'Yes' : html`<span class="warn">Not yet</span>`}</td>
+const personRow = (u) => html`<tr><td>${u.brought_by ? html`<span class="row">${who(u)}${notConfirmed}</span>` : who(u)}</td><td>${cap(u.role)}</td><td>${u.in.map((t) => html`<span class="tag h${hue(t.name)}">${t.name}</span> `)}</td><td>${u.two_factor ? 'Yes' : html`<span class="warn">Not yet</span>`}</td>
   <td>${u.grants || ''}</td><td>${ago(u.last_login_at)}</td><td class="actions">${isAdmin() ? moreButton(`data-um="${u.id}"`, u.name) : ''}</td></tr>`;
 const teamCard = (t) => html`<article class="card"><header>${letterPic(t)}<div><h3>${t.name}</h3><p>${people(t.who.length)}</p></div>${isAdmin() ? moreButton(`data-tm="${t.id}"`, t.name) : ''}</header>
   <p class="txt">${t.who.map((u) => u.name).join(', ') || 'Nobody yet'}</p><footer>${t.who.length ? faces(t.who, 6) : html`<span></span>`}</footer></article>`;
 const PERSON = {
   app: ['Has an authenticator app', (u) => u.two_factor], noapp: ['No authenticator app yet', (u) => !u.open && !u.two_factor],
-  access: ['Has access now', (u) => u.grants > 0], open: ['Has an open link', (u) => u.open],
+  access: ['Has access now', (u) => u.grants > 0], open: ['Has an open link', (u) => u.open], real: ['Not confirmed', (u) => u.brought_by],
 };
 
 export async function viewTeam({ root }) {
@@ -122,7 +131,7 @@ export async function viewTeam({ root }) {
     filters: [
       { name: 'role', label: 'Any role', options: (l) => each(l, (u) => u.role, (u) => cap(u.role)), test: (u, v) => u.role === v },
       { name: 'team', label: 'Any team', options: (l) => each(l, (u) => u.in.map((t) => t.id), (u) => u.in.map((t) => t.name), (u) => u.in.map((t) => ({ pic: letterPic(t) }))), test: (u, v) => u.in.some((t) => t.id === +v) },
-      { name: 'state', label: 'Any state', options: (l) => Object.entries(PERSON).filter(([k]) => k !== 'open' || l.some((u) => u.open)).map(([k, [label]]) => [k, label]), test: (u, v) => PERSON[v][1](u) },
+      { name: 'state', label: 'Any state', options: (l) => Object.entries(PERSON).filter(([k, [, is]]) => !['open', 'real'].includes(k) || l.some(is)).map(([k, [label]]) => [k, label]), test: (u, v) => PERSON[v][1](u) },
     ],
   });
   const findTeam = finder(root, {
@@ -149,16 +158,19 @@ export async function viewPerson({ root, params }) {
     return { activity, grants: grants.filter((g) => g.status === 'active'), now: uses.filter(inUse), old: uses.filter((a) => !inUse(a)), asks: asks.list, teams: teams.filter((t) => t.members.includes(id)), tokens: bots.tokens };
   };
   on(root, 'click', '[data-drop]', (_, b) => dropToken(b));
-  return live(root, load, ({ activity, grants, now, old, asks, teams, tokens }) => {
+  on(root, 'click', '[data-real]', (_, b) => busy(b, () => confirmPerson(stop.data().activity.user)));
+  const stop = await live(root, load, ({ activity, grants, now, old, asks, teams, tokens }) => {
     const u = activity.user;
     const chips = html`<span class="chip">${u.removed ? 'Has left' : cap(u.role)}</span>${teams.map((t) => html`<span class="tag h${hue(t.name)}">${t.name}</span>`)}${u.two_factor || u.removed ? '' : html`<span class="chip identified">No authenticator app</span>`}`;
-    return page(html`${bigHead(avatar(u.name, u.id, 'lg'), u.name, u.email, chips)}${activityFacts(activity, false)}
+    return page(html`${bigHead(avatar(u.name, u.id, 'lg'), u.name, u.email, chips)}
+      ${u.brought_by ? note('alert', html`<b>${u.brought_by} invited ${u.name}.</b> Until an admin confirms that this is a real person, ${u.brought_by} can't approve anything for them.${isAdmin() ? html` <button type="button" class="btn sm" data-real>Confirm</button>` : ''}`, 'lead') : ''}${activityFacts(activity, false)}
       <div class="cols even"><section>${secHead('Times used', 'Last 30 days.')}${usedChart(activity)}</section>
         <section>${secHead('Uses the most')}${topResources(activity.resources.slice(0, 5))}<p class="hint since">Here since ${dateOnly(u.created_at)}. Last sign-in ${u.last_login_at ? ago(u.last_login_at) : 'never'}.</p></section></div>
       ${now.length ? html`${secHead('In use now')}${accessNow(now)}` : ''}
       ${secHead('Has access to')}${grants.length ? grantTable(grants, 'What', (g) => thing(g.resource)) : html`<p class="muted pad">Nothing right now.</p>`}
       ${secHead('Asked for', '', asks.length ? html`<a class="btn sm" href="/requests/history?user=${id}">Show all</a>` : '')}${asks.length ? requestList(asks.slice(0, 6)) : html`<p class="muted pad">Nothing yet.</p>`}
-      ${tokens.length ? html`${secHead('AI assistants', 'They work in the name of this person.')}${tokenCards(tokens)}` : ''}
+      ${tokens.length ? html`${secHead('MCP tokens', 'AI assistants with one of these work in the name of this person.')}${tokenCards(tokens)}` : ''}
       ${old.length ? html`${secHead('Used before')}<div class="ilist">${old.slice(0, 8).map(useRow((a) => a.resource.name))}</div>` : ''}`, [u.name]);
   }, { every: 30000 });
+  return stop;
 }

@@ -8,7 +8,7 @@ use pintu_core::proto::LogOptions;
 use pintu_core::{fmt_minutes, now_ms, parse_minutes};
 use serde_json::{json, Value};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
@@ -590,12 +590,22 @@ struct Kubefile {
     text: String,
 }
 impl Kubefile {
-    fn write(name: &str, text: String) -> Result<Kubefile> {
-        // The same place every time, so a program that was told about it once finds the next one too.
+    /// `alone` is for one command, which must never find the access of another one in there.
+    fn write(name: &str, id: i64, alone: bool, text: String) -> Result<Kubefile> {
         let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '-' }).collect();
-        let path = pintu_client::config::dir().join("kube").join(format!("{safe}.yaml"));
+        let at = |file: String| pintu_client::config::dir().join("kube").join(file);
+        // Otherwise the same place every time, so a program that was told about it once finds the next one too. Unless
+        // another terminal still has it open.
+        let usual = at(format!("{safe}.yaml"));
+        let path = if alone || Self::in_use(&usual) { at(format!("{safe}-{id}.yaml")) } else { usual };
         pintu_client::config::write_private(&path, text.as_bytes())?;
         Ok(Kubefile { path, text })
+    }
+    /// Does something still listen where this file points to?
+    fn in_use(path: &Path) -> bool {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let port = text.split_once("https://127.0.0.1:").and_then(|(_, r)| r.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u16>().ok());
+        port.is_some_and(|p| std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], p).into(), Duration::from_millis(300)).is_ok())
     }
 }
 impl Drop for Kubefile {
@@ -623,7 +633,7 @@ async fn connect(resource: String, level: Option<String>, port: Option<u16>, as_
     let cr = &a["credentials"];
     let (user, pass, db) = (text(cr, "username"), text(cr, "password"), text(cr, "database"));
     let url = address(&kind, port, user, pass, db);
-    let kube = if kind == "kubernetes" { Some(Kubefile::write(&name, kubeconfig(&url, &name, cr))) } else { None };
+    let kube = if kind == "kubernetes" { Some(Kubefile::write(&name, id, !run.is_empty(), kubeconfig(&url, &name, cr))) } else { None };
     let kube = match kube.transpose() {
         Ok(k) => k,
         Err(e) => {

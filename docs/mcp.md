@@ -1,7 +1,7 @@
-# AI assistants
+# MCP
 
-Claude Code, Cursor, VS Code, Codex, Gemini CLI and others can use pintu in your name, over the
-[Model Context Protocol](https://modelcontextprotocol.io) (MCP). You ask in your own words:
+Over the [Model Context Protocol](https://modelcontextprotocol.io), AI assistants like Claude Code, Cursor, VS Code, Codex
+and Gemini CLI can use pintu in your name. You ask in your own words:
 
 > I need to look something up in the orders database. Ask for access for one hour.
 
@@ -9,7 +9,7 @@ The assistant finds the right database, asks for it, and tells you who has to sa
 
 ## Connect yours
 
-1. In pintu, click your name and open **AI assistants**.
+1. In pintu, click your name and open **MCP**. The address of pintu with `/mcp` at the end is the same page.
 2. Press **New token**, choose your assistant, and enter the code from your authenticator app.
 3. Paste what the page shows. It is ready to use, with your token in it, and shown only once.
 
@@ -49,7 +49,7 @@ You choose this for each token. **Look** is always in it, **Ask** can be left ou
 - **pintu only keeps its fingerprint**, so nobody can read it there later. If you lose it, make a new one.
 - **The audit log says which one it was**, next to your name and the address it came from.
 
-Admins see and remove the tokens of a person on their page under **Team**. In **Settings**, they can turn assistants off for
+Admins see and remove the tokens of a person on their page under **Team**. In **Settings**, they can turn MCP off for
 everyone, which shuts all of them out right away.
 
 ## For a whole team
@@ -87,7 +87,7 @@ Others can do the same: Cursor with `${env:PINTU_TOKEN}` in `.cursor/mcp.json`, 
   are signed in to the command line there. Your one-time code stops it, so leave codes on in the
   [rules](approvals.md#one-time-codes-from-your-phone), and never give the assistant one.
 - **Everything it reads goes to whoever runs the assistant**: the names of your systems and people, and the reasons people
-  wrote. With **See everyone**, that is a lot. Turn assistants off in **Settings** if that must not leave your company.
+  wrote. With **See everyone**, that is a lot. Turn MCP off in **Settings** if that must not leave your company.
 - **https.** Without it, the token can be read on the way.
 
 ## For other programs
