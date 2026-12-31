@@ -330,7 +330,7 @@ sudo pintu agent add --kind gcs --name reports --levels read,write --bucket acme
   still the same, that holds too. Google doesn't know this for writing, so there the agent looks just before.
 - All files pass through the agent and pintu, so put the agent on a machine with a good line.
 - If you change the folder or the bucket in the settings, whoever is using it is cut off.
-- People can list, read, write, copy and delete files. Everything else stays closed: old versions, tags, links to share, and the settings of the
+- People can list, read, write, copy and delete files. Everything else stays closed: old versions, changing tags, links to share, and the settings of the
   bucket.
 - The key from Hetzner opens every bucket of its project. Nobody but the agent has it, but put important buckets into a project of
   their own.

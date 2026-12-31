@@ -144,6 +144,7 @@ enum What {
     Uploads,
     DeleteMany,
     Get,
+    Tags,
     Put,
     Part,
     Begin,
@@ -156,7 +157,7 @@ use What::*;
 
 impl What {
     fn reads(self) -> bool {
-        matches!(self, Buckets | Look | Where | List | Get)
+        matches!(self, Buckets | Look | Where | List | Get | Tags)
     }
 }
 
@@ -173,6 +174,8 @@ fn wanted(method: &Method, bucket: &str, key: &str, q: &Query) -> Result<What, N
         ("HEAD", true) if !bucket.is_empty() => (Look, &[]),
         ("POST", true) if has("delete") && !bucket.is_empty() => (DeleteMany, &["delete"]),
         ("GET", false) if has("uploadId") => (Parts, &["uploadId", "max-parts", "part-number-marker", "encoding-type"]),
+        // The aws command reads them before it copies a large file. Nobody changes them: rules of the bucket can hang on a tag.
+        ("GET", false) if has("tagging") => (Tags, &["tagging"]),
         ("GET" | "HEAD", false) => (Get, &["partNumber", "response-content-type", "response-content-language", "response-expires", "response-cache-control", "response-content-disposition", "response-content-encoding"]),
         ("PUT", false) if has("uploadId") && has("partNumber") => (Part, &["uploadId", "partNumber"]),
         ("PUT", false) => (Put, &[]),
@@ -265,9 +268,11 @@ const CARRY: [&str; 11] = ["content-type", "content-language", "content-disposit
 const CARRY_AMZ: [&str; 4] = ["x-amz-storage-class", "x-amz-metadata-directive", "x-amz-copy-source-range", "x-amz-server-side-encryption"];
 const CARRY_ALL: [&str; 4] = ["x-amz-meta-", "x-amz-copy-source-if-", "x-amz-server-side-encryption-customer-", "x-amz-copy-source-server-side-encryption-customer-"];
 /// Only about the way here, or about something that nobody has to know. Sums of a file are checked on each part of the way.
-const DROP: [&str; 14] = [
+const DROP: [&str; 15] = [
     "x-amz-date", "x-amz-content-sha256", "x-amz-decoded-content-length", "x-amz-trailer", "x-amz-sdk-checksum-algorithm", "x-amz-user-agent", "x-amz-expected-bucket-owner", "x-amz-source-expected-bucket-owner",
     "x-amz-request-payer", "x-amz-mp-object-size", "x-amz-optional-object-attributes", "x-amz-te", "x-amz-api-version", "x-amz-security-token",
+    // Notes on a file that only Amazon has. The aws command says with every copy whether it wants them.
+    "x-amz-object-annotation-directive",
 ];
 
 fn carried(h: &HeaderMap) -> Result<BTreeMap<String, String>, No> {
@@ -445,7 +450,9 @@ impl Door {
                 }
                 self.send(p.method, key, &query, h, None, None).await
             }
-            List | Uploads | Begin | Parts | Abort => {
+            // Google has no tags, and would send the file instead.
+            Tags if Provider::of(&self.r) == Provider::Google => Ok(xml(StatusCode::OK, format!("<Tagging xmlns=\"{NS}\"><TagSet></TagSet></Tagging>"))),
+            List | Uploads | Begin | Parts | Abort | Tags => {
                 let h = if what == Begin { carried(&p.headers)? } else { BTreeMap::new() };
                 self.send(p.method, key, &query, h, None, None).await
             }
@@ -981,14 +988,14 @@ mod tests {
     fn only_what_is_known_goes_through() {
         for (method, at, what) in [
             ("GET", "/", Buckets), ("GET", "/acme?list-type=2&prefix=a", List), ("GET", "/acme/?location", Where), ("HEAD", "/acme", Look), ("GET", "/acme?uploads&prefix=", Uploads), ("POST", "/acme?delete", DeleteMany),
-            ("GET", "/acme/a.txt", Get), ("HEAD", "/acme/a.txt?partNumber=1", Get), ("PUT", "/acme/a.txt", Put), ("PUT", "/acme/a.txt?partNumber=1&uploadId=x", Part), ("POST", "/acme/a.txt?uploads", Begin),
+            ("GET", "/acme/a.txt", Get), ("GET", "/acme/a.txt?tagging", Tags), ("HEAD", "/acme/a.txt?partNumber=1", Get), ("PUT", "/acme/a.txt", Put), ("PUT", "/acme/a.txt?partNumber=1&uploadId=x", Part), ("POST", "/acme/a.txt?uploads", Begin),
             ("POST", "/acme/a.txt?uploadId=x", Finish), ("GET", "/acme/a.txt?uploadId=x", Parts), ("DELETE", "/acme/a.txt?uploadId=x", Abort), ("DELETE", "/acme/a.txt", Delete),
         ] {
             assert_eq!(asks(method, at).unwrap(), what, "{method} {at}");
         }
         for (method, at) in [
             ("PUT", "/acme"), ("DELETE", "/acme"), ("PUT", "/acme?policy"), ("GET", "/acme?policy"), ("GET", "/acme?acl"), ("PUT", "/acme?acl"), ("GET", "/acme?versions"), ("PUT", "/acme?versioning"), ("GET", "/acme?list-type=2&versions"),
-            ("GET", "/acme/a.txt?acl"), ("PUT", "/acme/a.txt?acl"), ("PUT", "/acme/a.txt?tagging"), ("GET", "/acme/a.txt?versionId=1"), ("DELETE", "/acme/a.txt?versionId=1"), ("POST", "/acme"), ("POST", "/acme/a.txt?restore"), ("POST", "/acme/a.txt?select&select-type=2"),
+            ("GET", "/acme/a.txt?acl"), ("PUT", "/acme/a.txt?acl"), ("PUT", "/acme/a.txt?tagging"), ("DELETE", "/acme/a.txt?tagging"), ("GET", "/acme?tagging"), ("GET", "/acme/a.txt?tagging&versionId=1"), ("GET", "/acme/a.txt?versionId=1"), ("DELETE", "/acme/a.txt?versionId=1"), ("POST", "/acme"), ("POST", "/acme/a.txt?restore"), ("POST", "/acme/a.txt?select&select-type=2"),
             ("PUT", "/acme/a.txt?uploadId=x"), ("PUT", "/acme/a.txt?partNumber=1"), ("PUT", "/acme/a.txt?retention"), ("OPTIONS", "/acme/a.txt"), ("PUT", "/"), ("POST", "/?delete"), ("HEAD", "/"),
         ] {
             assert!(asks(method, at).is_err(), "{method} {at}");
@@ -1015,7 +1022,7 @@ mod tests {
     #[test]
     fn nothing_opens_a_file_to_the_world() {
         let of = |list: &[(&str, &str)]| carried(&list.iter().map(|(k, v)| (HeaderName::from_bytes(k.as_bytes()).unwrap(), HeaderValue::from_str(v).unwrap())).collect());
-        let good = of(&[("content-type", "text/plain"), ("x-amz-meta-from", "a  b"), ("x-amz-acl", "private"), ("content-encoding", "aws-chunked,gzip"), ("x-amz-checksum-crc32", "x"), ("x-amz-security-token", "old"), ("cookie", "x"), ("authorization", "x")]).unwrap();
+        let good = of(&[("content-type", "text/plain"), ("x-amz-meta-from", "a  b"), ("x-amz-acl", "private"), ("content-encoding", "aws-chunked,gzip"), ("x-amz-checksum-crc32", "x"), ("x-amz-security-token", "old"), ("x-amz-object-annotation-directive", "EXCLUDE"), ("cookie", "x"), ("authorization", "x")]).unwrap();
         assert_eq!(good.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), ["content-encoding=gzip", "content-type=text/plain", "x-amz-meta-from=a  b"]);
         assert!(of(&[("content-encoding", "aws-chunked")]).unwrap().is_empty());
         for (k, v) in [("x-amz-acl", "public-read"), ("x-amz-grant-read", "uri=x"), ("x-amz-tagging", "a=b"), ("x-amz-object-lock-mode", "COMPLIANCE"), ("x-amz-bypass-governance-retention", "true"), ("x-amz-website-redirect-location", "/x"), ("x-amz-something-new", "1")] {

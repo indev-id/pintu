@@ -183,6 +183,8 @@ def writing():
     ok("or throws them away", ask(c, "DELETE", "/photos/left.bin", f"uploadId={id}")[0] == 204)
     s, b, h = ask(c, "PUT", "/photos/copy.bin", headers={"x-amz-copy-source": "/photos/parts.bin"})
     ok("copies inside of the bucket", s == 200 and ask(c, "HEAD", "/photos/copy.bin")[2]["content-length"] == str(len(one + two)), (s, b))
+    s, b, h = ask(c, "GET", "/photos/copy.bin", "tagging")
+    ok("tells the tags of a file, which the aws command wants to know before it copies", s == 200 and b"<TagSet" in b and not ask(c, "PUT", "/photos/copy.bin", "tagging", body=b"<Tagging><TagSet/></Tagging>")[0] == 200, (s, b))
     got = {x: ask(c, "PUT", "/photos/stolen.txt", headers={"x-amz-copy-source": x})[0] for x in ("/private/b.txt", "private/b.txt", "/photos/../private/b.txt", "/photos/%2e%2e/private/b.txt", "%2Fprivate%2Fb.txt")}
     ok("but not out of another one", set(got.values()) <= {400, 403} and there("photos/stolen.txt") is None, got)
     keys = "".join(f"<Object><Key>{k}</Key></Object>" for k in ("copy.bin", "parts.bin", "meta.txt", "never.txt", "x &amp; y"))
@@ -345,7 +347,10 @@ def programs():
     ok("it can't open the bucket to everyone", not mc("anonymous", "set", "download", "budi/reports")[0])
     t = time.time()
     s, b, h = ask(a.c, "GET", "/reports/40mb")
-    print(f"  --      40 MB came back at {40 / (time.time() - t):.0f} MB per second")
+    took = time.time() - t
+    print(f"  --      40 MB came back at {40 / took:.0f} MB per second")
+    s, b, h = ask(a.c, "GET", "/reports/40mb", "tagging")
+    ok("at Google a file has no tags", s == 200 and b.endswith(b"<TagSet></TagSet></Tagging>"), (s, b[:200]))
     a.close()
     if tool := shutil.which("aws") or os.environ.get("PINTU_TEST_AWS"):
         run = lambda level, *x: cli(HOME, "connect", "photos", "--level", level, "--", tool, *x, env={"AWS_PAGER": "", "AWS_EC2_METADATA_DISABLED": "true"})
@@ -355,7 +360,7 @@ def programs():
         for i in range(3):
             (TMP / "three" / f"{i}.txt").write_text(str(i))
         r = [run("read", "s3", "ls", "s3://photos/"), run("write", "s3", "cp", TMP / "one.txt", "s3://photos/one.txt"), run("read", "s3", "cp", "s3://photos/one.txt", "-"), run("write", "s3", "cp", TMP / "up.bin", "s3://photos/up.bin"), run("read", "s3", "cp", "s3://photos/up.bin", TMP / "down.bin"),
-             run("write", "s3", "sync", TMP / "three", "s3://photos/three"), run("write", "s3", "mv", "s3://photos/one.txt", "s3://photos/two.txt"), run("write", "s3", "rm", "--recursive", "s3://photos/three"), run("write", "s3api", "delete-objects", "--bucket", "photos", "--delete", "Objects=[{Key=two.txt},{Key=up.bin}]")]
+             run("write", "s3", "sync", TMP / "three", "s3://photos/three"), run("write", "s3", "mv", "s3://photos/one.txt", "s3://photos/two.txt"), run("write", "s3", "mv", "s3://photos/up.bin", "s3://photos/moved.bin"), run("write", "s3", "rm", "--recursive", "s3://photos/three"), run("write", "s3api", "delete-objects", "--bucket", "photos", "--delete", "Objects=[{Key=two.txt},{Key=moved.bin}]")]
         ok("the aws command works with it", all(x.returncode == 0 for x in r) and "from the aws command" in r[2].stdout and (TMP / "up.bin").read_bytes() == (TMP / "down.bin").read_bytes(), [x for x in r if x.returncode])
         r = run("read", "s3", "rm", "s3://photos/2026/north/a.txt")
         ok("and hears a no", r.returncode != 0 and "AccessDenied" in r.stderr, r)
