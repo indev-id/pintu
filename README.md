@@ -19,7 +19,7 @@
 pintu makes an account for just that person and just that time. Afterwards the account is gone.
 
 <p align="center">
-  <img src="assets/how-it-works.gif" alt="A request in six steps. 1: Budi asks to read orders-db for one hour. 2: Cici gets an email with who asks, for what, why, and a code. 3: Cici agrees, and gives Budi the code in a chat. 4: Budi enters the code, which counts as Cici's yes. 5: 'pintu connect orders-db' opens the database with the account pintu_budi_read_236. 6: Budi is done, and the audit log says that the account is gone." width="820">
+  <img src="assets/how-it-works.gif" alt="A request in six steps. 1: Budi asks to read orders-db for one hour. 2: Cici gets an email with who asks, for what, why, and a code. 3: Cici agrees, and gives Budi the code in a chat. 4: Budi enters the code, which counts as Cici's yes. 5: 'pintu connect orders-db' opens the database with the account pintu_budi_read_263. 6: Budi is done, and the audit log says that the account is gone." width="820">
 </p>
 
 <p align="center"><sub>The real app, a real email and a real PostgreSQL. The waiting is cut, and the chat is drawn.</sub></p>
@@ -182,13 +182,20 @@ Nobody approves their own request, and one "no" ends it. [Rules, codes and one-t
 It starts with what is easily forgotten: an agent that is off, a request that waits for hours, or access that nobody uses
 anymore. This is the admin panel, for setting up and looking back.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-light.png">
+    <img src="assets/dashboard-dark.png" alt="The start page of an admin: 7 requests wait for a yes or no, 4 things are in use, and 24 have been given. Below: an agent that is not connected, two requests that still wait, the requests of the last 14 days, and what is used the most." width="820">
+  </picture>
+</p>
+
 Asking, approving and giving access is done in the **team view**, a simpler page that everyone has: what they used last, what they have, what they can
 request, and a search (⌘K) that opens it. Admins switch between the two, so nobody gives access by accident while they change a setting.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: light)" srcset="assets/dashboard-light.png">
-    <img src="assets/dashboard-dark.png" alt="The start page of an admin: 5 requests are waiting, 2 things are in use, and 20 have been given. Below: an agent that is not connected, a request that still waits, access that nobody uses, and requests to approve or reject." width="820">
+    <source media="(prefers-color-scheme: light)" srcset="assets/team-light.png">
+    <img src="assets/team-dark.png" alt="The team view of Budi: a search on top, buttons for the workspaces Catalog, Webshop (production) and Webshop testing (development), the four things used last, and cards of everything Budi has access to, each with the time left and a button to connect." width="820">
   </picture>
 </p>
 

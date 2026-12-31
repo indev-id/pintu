@@ -1,6 +1,8 @@
 # Changelog
 
-## Not released yet
+## 0.3.0
+
+Workspaces, Kubernetes, AI assistants over MCP, a new look for members, and an encrypted database.
 
 **Before you upgrade, make a backup.** pintu encrypts its database at the first start. 0.2.0 can't open it afterwards. Upgrade the server before the agents: an agent that guards a cluster can't connect to a server of 0.2.0.
 
@@ -20,6 +22,9 @@
 - A new start page for members: the last 20 things they used, one click to open one again, and tabs for what they have, what they can request, and their requests
 - A search for members on top of every page, also with ⌘K, Ctrl+K or `/`. It finds servers, databases, files, requests and projects, and connects or asks right there
 - Cards of servers and databases always have the same lines: what it is, the levels, the time left or who approves, and the buttons
+- Fixed: a change that was already on its way still went through after someone lost their rights
+
+**Kubernetes was tested on k3s only**, not yet on the clusters of Amazon, Google or Azure. Try it with a namespace that doesn't matter first.
 
 ## 0.2.0
 
