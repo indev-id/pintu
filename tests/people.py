@@ -188,7 +188,7 @@ try:
     cc, dc = code_for("cici", q), code_for("dewi", q)
     ok("every approver gets a code of their own, in Slack", cc and dc and cc != dc and re.fullmatch(r"\d{8}", cc), (cc, dc))
     ok("and by email", wait(lambda: any(t == "cici@example.com" and cc in b.replace(" ", "") for t, _, b in mails[m0:]), 5), mails[m0:])
-    text = next(b for t, _, b in mails[m0:] if t == "cici@example.com" and "Code" in b)
+    text = next(b for t, _, b in mails[m0:] if t == "cici@example.com" and cc in b.replace(" ", ""))  # one about an earlier request may come in late
     ok("the mail alone is enough to decide: who, what, how long, why", all(x in text for x in ("Budi (budi@example.com)", "read on app-log, for 1 hour", "look at", f"Request {q}")), text)
     ok("the code comes before the link, and nothing depends on that", text.index("Code:") < text.index("http://127") and "If you can reach pintu from here" in text, text)
     ok("the subject doesn't show the code on a locked phone", not any(cc[:4] in s for _, s, _ in mails[m0:]))

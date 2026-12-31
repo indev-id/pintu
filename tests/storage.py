@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Keys for S3, R2, B2 and Spaces, against demo/cloud.py, which speaks like all four of them. Needs no Docker.
-MinIO and Silo have tests/minio.py.
+"""Keys for S3, R2, B2, Spaces and Linode, against demo/cloud.py, which speaks like all of them. Needs no Docker.
+MinIO and Silo have tests/minio.py, and what goes through the agent has tests/through.py.
 Runs its parts at the same time. For only one of them: tests/storage.py keys"""
 import concurrent.futures, re, traceback
 from datetime import datetime, timezone
@@ -22,9 +22,9 @@ PART = sys.argv[1]
 URL, AT = f"http://127.0.0.1:{(PORT := free_port())}", f"http://127.0.0.1:{(CLOUD := free_port())}"
 PW = "a long enough password"
 DATA, STATE, CONF, HOME = TMP / "data", TMP / "agent", TMP / "agent.toml", TMP / "budi"
-SECRET = {"s3": cloud.MAKERS["aws"][1], "r2": cloud.MAKERS["r2"], "b2": cloud.MAKERS["b2"][1], "spaces": cloud.MAKERS["do"]}
-FIRST = {"invoices": "readme.txt", "media": "logo.txt", "backups": "orders/monday.txt", "assets": "site.css"}
-ALL = ["invoices", "north", "media", "backups", "orders", "assets"]
+SECRET = {"s3": cloud.MAKERS["aws"][1], "r2": cloud.MAKERS["r2"], "b2": cloud.MAKERS["b2"][1], "spaces": cloud.MAKERS["do"], "linode": cloud.MAKERS["linode"]}
+FIRST = {"invoices": "readme.txt", "media": "logo.txt", "backups": "orders/monday.txt", "assets": "site.css", "uploads": "form.txt"}
+ALL = ["invoices", "north", "media", "backups", "orders", "assets", "uploads"]
 
 
 def server():
@@ -66,6 +66,7 @@ def guard():
         "invoices": aws, "north": {**aws, "folder": "2026/north/"}, "backups": b2, "orders": {**b2, "folder": "orders/"},
         "media": {**near, "kind": "r2", "bucket": "media", "account": cloud.ACCOUNT, "secret": SECRET["r2"], "api": f"{AT}/client/v4"},
         "assets": dict(kind="spaces", bucket="assets", region="fra1", secret=SECRET["spaces"], **near),
+        "uploads": dict(kind="linode", bucket="uploads", region="nl-ams", secret=SECRET["linode"], **near),
     }.items():
         with CONF.open("a") as f:
             f.write("\n[[resource]]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in {"name": name, **r}.items()))
@@ -88,18 +89,20 @@ def adding():
     r2 = ["--kind", "r2", "--bucket", "media", "--account", cloud.ACCOUNT, *near[:-1], f"{AT}/client/v4"]
     b2 = ["--kind", "b2", "--bucket", "backups", "--region", "eu-central-003", "--key", cloud.MAKERS["b2"][0], *near]
     spaces = ["--kind", "spaces", "--bucket", "assets", "--region", "fra1", *near]
+    linode = ["--kind", "linode", "--bucket", "uploads", "--region", "nl-ams", *near]
     # This one only shows after a while, so it runs next to the others, with settings of its own.
     shutil.copy(CONF, TMP / "other.toml")
     slow = subprocess.Popen([BIN, "agent", "--config", str(TMP / "other.toml"), "--state", str(TMP / "other"), "add", "--name", "wrong", *aws[:3], "private", *aws[4:], "--secret", SECRET["s3"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     started.append(slow)
     add = lambda name, args, key=None: agentcmd("add", "--name", name, *args, env={**os.environ, "PINTU_STORAGE_SECRET": key or SECRET[args[1]]})
-    for name, args in (("invoices", aws), ("north", [*aws, "--folder", "2026/north/"]), ("media", r2), ("backups", b2), ("orders", [*b2, "--folder", "orders/"]), ("assets", spaces)):
+    for name, args in (("invoices", aws), ("north", [*aws, "--folder", "2026/north/"]), ("media", r2), ("backups", b2), ("orders", [*b2, "--folder", "orders/"]), ("assets", spaces), ("uploads", linode)):
         r = add(name, args)
         ok(f"adds {name}, {args[1]}", r.returncode == 0 and "made a key, used it, and removed it" in r.stdout + r.stderr, r.stdout + r.stderr)
     ok("notices a bucket that the boundary leaves out", "could not use it" in (out := slow.communicate(timeout=40)[0]), out)
     ok("trying it leaves nothing behind", not left(), left())
     for what, args, key, says in (
         ("a wrong secret", aws, "nope", "does not match"), ("a wrong token", r2, "nope", "authenticate"), ("a bucket that isn't there", [*b2[:3], "nothing", *b2[4:]], None, "no bucket called nothing"),
+        ("a wrong token of Linode", linode, "nope", "authenticate"), ("a bucket that Linode doesn't have", [*linode[:3], "nothing", *linode[4:]], None, "can't find the bucket nothing in nl-ams"),
         ("a wrong region", [*spaces[:5], "nyc3", *spaces[6:]], None, "region"), ("another boundary than the agent may use", [x.replace("pintu-invoices", "none") for x in aws], None, "not authorized"),
         ("a folder where keys are for all of a bucket", [*r2, "--folder", "press/"], None, "whole bucket"), ("plain http without saying so", [x for x in spaces if x not in ("--tls", "off")], None, "https"),
     ):
@@ -136,8 +139,8 @@ def keys():
         named = [x.replace("_", "-") if n == "backups" else x for x in (c["username"], cw["username"])]
         ok(f"{n}: both are named after Budi there", set(named) <= {k["name"] for k in seen["keys"].values()}, seen["keys"])
         ends = [seen["ends"].get(named[0])] if n != "invoices" else [datetime.strptime(s["Condition"]["DateLessThan"]["aws:CurrentTime"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() for s in seen["policies"][named[0]]["Statement"]]
-        if n == "assets":
-            ok(f"{n}: DigitalOcean has no end for keys", ends == [None])
+        if n in ("assets", "uploads"):
+            ok(f"{n}: the provider has no end for keys", ends == [None])
         else:
             ok(f"{n}: the key ends by itself, too", all(abs(e - a["expires_at"] / 1000) < 3 for e in ends), (ends, a["expires_at"]))
         end(a, w)
@@ -248,7 +251,7 @@ def trouble():
     ag.kill()
     ag.wait()
     end(*held)
-    ok("without the agent, the keys stay for now", len(left()) == 4, left())
+    ok("without the agent, the keys stay for now", len(left()) == 5, left())
     mood(down=True)
     ag = agent()
     time.sleep(1)
@@ -257,7 +260,7 @@ def trouble():
     held = [use(n) for n in FIRST]
     stop(ag)
     ag = agent()
-    ok("keys stay when the agent is only restarted", files(held[0]["credentials"], "GET", "invoices", list_type="2")[0] == 200 and len(left()) == 4, left())
+    ok("keys stay when the agent is only restarted", files(held[0]["credentials"], "GET", "invoices", list_type="2")[0] == 200 and len(left()) == 5, left())
     end(*held)
     ok("and it still knows which ones to remove", wait(lambda: not left(), 30), left())
 
@@ -281,8 +284,8 @@ try:
     assert agentcmd("join", URL, "--name", "prod-1", "--token", t["token"]).returncode == 0
     adding() if PART == "adding" else guard()
     found = agent()
-    res = wait(lambda: (x := {r["name"]: r for r in budi.get("/resources")[1]}) and len(x) == 6 and all(r["online"] for r in x.values()) and x, 15)
-    ok("people see them, each with its own logo", res and {n: r["brand"] for n, r in res.items()} == {"invoices": "s3", "north": "s3", "media": "r2", "backups": "b2", "orders": "b2", "assets": "spaces"}, res)
+    res = wait(lambda: (x := {r["name"]: r for r in budi.get("/resources")[1]}) and len(x) == 7 and all(r["online"] for r in x.values()) and x, 15)
+    ok("people see them, each with its own logo", res and {n: r["brand"] for n, r in res.items()} == {"invoices": "s3", "north": "s3", "media": "r2", "backups": "b2", "orders": "b2", "assets": "spaces", "uploads": "linode"}, res)
     uid = next(u["id"] for u in anna.get("/users")[1] if u["name"] == "Budi")
     for n in ALL:
         for level in ("read", "write"):

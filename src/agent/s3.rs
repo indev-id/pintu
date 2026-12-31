@@ -1,5 +1,6 @@
 //! Files in S3 and with others that speak like it. Every access gets a real key of its own, made with the API of the
 //! provider, for one bucket. People reach the files by themselves, so the agent only makes these keys and removes them.
+//! Where a provider can't do that, or only slowly, people go through the agent instead: see files.rs.
 
 use super::config::{Guarded, Place};
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -14,34 +15,57 @@ use std::time::{Duration, Instant};
 
 /// Who has the files. The word is what `kind` says.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Provider {
+pub enum Provider {
     /// Amazon, and others with the same API for users and keys.
     Aws,
     Cloudflare,
     Backblaze,
     DigitalOcean,
+    Linode,
+    Hetzner,
+    Google,
     /// A server of your own: MinIO, or one that has the same API for keys.
     Own(&'static str),
 }
 use Provider::*;
 
+/// Do people reach the files through the agent, with a key that only works there?
+pub fn through(r: &Guarded) -> bool {
+    Kind::THROUGH_AGENT.contains(&r.kind.as_str())
+}
+/// Where the files are when people go through the agent, and with what name the requests are signed.
+pub fn behind(r: &Guarded) -> (String, String) {
+    let at = match Provider::of(r) {
+        _ if !r.endpoint.is_empty() => r.endpoint.trim_end_matches('/').to_string(),
+        Google => "https://storage.googleapis.com".into(),
+        _ => format!("https://{}.your-objectstorage.com", r.region),
+    };
+    (at, if r.region.is_empty() { "auto".into() } else { r.region.clone() })
+}
+
 impl Provider {
-    fn of(r: &Guarded) -> Provider {
+    pub fn of(r: &Guarded) -> Provider {
         match r.kind.as_str() {
             "r2" => Cloudflare,
             "b2" => Backblaze,
             "spaces" => DigitalOcean,
+            "linode" => Linode,
+            "hetzner" => Hetzner,
+            "gcs" => Google,
             "minio" => Own("MinIO"),
             "silo" => Own("Silo"),
             _ => Aws,
         }
     }
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Aws => "AWS",
             Cloudflare => "Cloudflare",
             Backblaze => "Backblaze",
             DigitalOcean => "DigitalOcean",
+            Linode => "Linode",
+            Hetzner => "Hetzner",
+            Google => "Google",
             Own(name) => name,
         }
     }
@@ -55,7 +79,8 @@ impl Provider {
             Cloudflare => "https://api.cloudflare.com/client/v4",
             Backblaze => "https://api.backblazeb2.com",
             DigitalOcean => "https://api.digitalocean.com",
-            Own(_) => r.endpoint.trim_end_matches('/'),
+            Linode => "https://api.linode.com",
+            Hetzner | Google | Own(_) => r.endpoint.trim_end_matches('/'),
         }
     }
 }
@@ -71,27 +96,32 @@ pub fn verify(r: &Guarded) -> Result<()> {
     let (p, name) = (Provider::of(r), &r.name);
     ensure!((3..=63).contains(&r.bucket.len()) && plain(&r.bucket, b"-.") && !r.bucket.contains(".."), "{name}: set bucket to the name of the bucket, without s3:// and without a folder");
     if !r.folder.is_empty() {
-        ensure!(matches!(p, Aws | Backblaze | Own(_)), "{name}: keys of {} are for a whole bucket, so leave folder out", p.name());
+        ensure!(matches!(p, Aws | Backblaze | Own(_)) || through(r), "{name}: keys of {} are for a whole bucket, so leave folder out", p.name());
         ensure!(r.folder.ends_with('/') && !r.folder.starts_with('/'), "{name}: write folder like 2026/invoices/, with a / at the end only");
+        ensure!(!r.folder.split('/').any(|x| x == "." || x == ".."), "{name}: folder can't have . or .. between two /");
         ensure!(r.folder.len() <= 256 && plain(&r.folder, b"/-_.= "), "{name}: folder can have letters, digits, spaces and / - _ . =");
     }
     ensure!(!r.secret.is_empty(), "{name}: set secret to what may make keys at {}", p.name());
     match p {
         Aws | Backblaze | Own(_) => ensure!(!r.key.is_empty(), "{name}: set key to the name of the key that may make others"),
+        Hetzner | Google => {
+            ensure!(!r.key.is_empty(), "{name}: set key to the access key of the agent at {}", p.name());
+            ensure!(r.api.is_empty(), "{name}: pintu makes no keys at {}, so leave api out", p.name());
+        }
         Cloudflare => ensure!(r.account.len() == 32 && r.account.bytes().all(|b| b.is_ascii_hexdigit()), "{name}: set account to the number of your Cloudflare account, 32 letters and digits"),
-        DigitalOcean => {}
+        DigitalOcean | Linode => {}
     }
-    if matches!(p, Aws | DigitalOcean) {
-        ensure!(!r.region.is_empty() && plain(&r.region, b"-"), "{name}: set region, like {}", if p == Aws { "eu-central-1" } else { "fra1" });
+    if let Some(like) = match p { Aws => Some("eu-central-1"), DigitalOcean => Some("fra1"), Linode => Some("nl-ams"), Hetzner => Some("fsn1"), _ => None } {
+        ensure!(!r.region.is_empty(), "{name}: set region, like {like}");
     }
+    ensure!(plain(&r.region, b"-"), "{name}: region can have letters, digits and -");
     if let Own(who) = p {
         ensure!(!r.endpoint.is_empty(), "{name}: set endpoint to the address of {who}, like https://files.example.com:9000");
-        ensure!(plain(&r.region, b"-"), "{name}: region can have letters, digits and -");
     }
     ensure!(p != Aws || !r.api.is_empty() || !(r.region.starts_with("cn-") || r.region.starts_with("us-gov-")), "{name}: pintu can't make keys in {} yet", r.region);
     ensure!(r.jurisdiction.is_empty() || (p == Cloudflare && ["eu", "us", "fedramp"].contains(&r.jurisdiction.as_str())), "{name}: jurisdiction is only for r2, and is eu, us or fedramp");
     ensure!(r.boundary.is_empty() || (p == Aws && r.boundary.starts_with("arn:aws") && r.boundary.contains(":policy/")), "{name}: boundary is only for s3, and looks like arn:aws:iam::123456789012:policy/pintu-boundary");
-    ensure!(r.direct.is_empty(), "{name}: people always reach a bucket directly, so leave direct out");
+    ensure!(r.direct.is_empty(), "{name}: direct is not for buckets, so leave it out");
     for a in [&r.api, &r.endpoint] {
         ensure!(a.is_empty() || a.starts_with("https://") || (a.starts_with("http://") && r.tls == "off"), "{name}: {a} must begin with https://. If only trusted machines are in between, set tls = \"off\"");
     }
@@ -104,10 +134,19 @@ pub fn shown(r: &Guarded) -> String {
     if r.folder.is_empty() { r.bucket.clone() } else { format!("{}/{}", r.bucket, r.folder) }
 }
 
+/// People went through the agent, so nothing was made at the provider and nothing has to be removed there.
+pub fn went_through(p: &Place) -> bool {
+    p.kind == Kind::S3 && !p.address.contains('#')
+}
+
 /// Where the keys are. It says when the settings lead somewhere else, where a key wouldn't be found anymore.
 pub fn place(r: &Guarded) -> Place {
     // With MinIO, only the user who made a key can remove it.
     let whose = if matches!(Provider::of(r), Own(_)) { &r.key } else { &r.account };
+    if through(r) {
+        // The folder too: nothing but the agent keeps people inside of it.
+        return Place { kind: Kind::S3, address: behind(r).0, database: shown(r) };
+    }
     Place { kind: Kind::S3, address: format!("{}#{whose}", Provider::api(r)), database: r.bucket.clone() }
 }
 
@@ -140,6 +179,8 @@ async fn take(h: &Http, account: &str, key: &str) -> Result<bool> {
         Own(_) => return own_remove(h, key).await,
         Cloudflare => cloudflare_ids(h, account).await?,
         DigitalOcean => digitalocean_ids(h, account).await?,
+        Linode => linode_ids(h, account).await?,
+        Hetzner | Google => return Ok(false),
         Backblaze => {
             let b = Backblazed::enter(h).await?;
             let ids = b.ids(h, account).await?;
@@ -150,7 +191,11 @@ async fn take(h: &Http, account: &str, key: &str) -> Result<bool> {
         }
     };
     for id in &ids {
-        let path = if h.who == Cloudflare { format!("/accounts/{}/tokens/{id}", h.r.account) } else { format!("/v2/spaces/keys/{id}") };
+        let path = match h.who {
+            Cloudflare => format!("/accounts/{}/tokens/{id}", h.r.account),
+            Linode => format!("{LINODE}/keys/{id}"),
+            _ => format!("/v2/spaces/keys/{id}"),
+        };
         h.ask(h.delete(&path)).await?;
     }
     Ok(!ids.is_empty())
@@ -187,11 +232,11 @@ pub async fn check(r: &Guarded) -> Result<String> {
 }
 
 /// A key that was made just now.
-struct Key {
-    id: String,
-    secret: String,
-    endpoint: String,
-    region: String,
+pub struct Key {
+    pub id: String,
+    pub secret: String,
+    pub endpoint: String,
+    pub region: String,
 }
 
 async fn make(r: &Guarded, account: &str, key: &str, level: &str, expires_at: i64) -> Result<Key> {
@@ -245,11 +290,22 @@ async fn make(r: &Guarded, account: &str, key: &str, level: &str, expires_at: i6
             let made = h.ask(h.post("/v2/spaces/keys").json(&ask)).await?;
             Key { id: word(&made["key"], "access_key")?, secret: word(&made["key"], "secret_key")?, endpoint: at(format!("https://{}.digitaloceanspaces.com", r.region)), region: r.region.clone() }
         }
+        Linode => {
+            // One region can have several addresses, and only the bucket knows which one is its own.
+            let bucket = h.ask(h.get(&format!("{LINODE}/buckets/{}/{}", r.region, r.bucket))).await.with_context(|| format!("can't find the bucket {} in {}", r.bucket, r.region))?;
+            let host = bucket["s3_endpoint"].as_str().map(String::from).or_else(|| bucket["hostname"].as_str().and_then(|x| x.strip_prefix(&format!("{}.", r.bucket))).map(String::from)).context("Linode doesn't say where the bucket is")?;
+            let ask = json!({ "label": account, "bucket_access": [{ "region": r.region, "bucket_name": r.bucket, "permissions": if level == "write" { "read_write" } else { "read_only" } }] });
+            let made = h.ask(h.post(&format!("{LINODE}/keys")).json(&ask)).await?;
+            // nl-ams-1.linodeobjects.com
+            let region = host.split('.').next().unwrap_or(&r.region).to_string();
+            Key { id: word(&made, "access_key")?, secret: word(&made, "secret_key")?, endpoint: at(format!("https://{host}")), region }
+        }
+        Hetzner | Google => bail!("pintu makes no keys at {}", p.name()),
     })
 }
 
 /// Wait until the key works, for as long as there is time. Says whether it did. An error is one that waiting can't mend.
-async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
+pub async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
     let h = Http::new(r)?;
     // Inside of Docker, for example, the agent reaches your own server at another address than people do.
     let at = if matches!(h.who, Own(_)) { h.api.as_str() } else { k.endpoint.as_str() };
@@ -272,6 +328,8 @@ async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
                 if tag(&text, "Code").as_deref() == Some("RequestTimeTooSkewed") {
                     bail!("{why}. Set the clock of this machine");
                 }
+                // A key that isn't new won't get any better.
+                ensure!(!through(r), "{why}");
                 if Instant::now() >= until {
                     tracing::warn!("{}: a new key doesn't work yet: {why}", r.name);
                     return Ok(false);
@@ -279,6 +337,7 @@ async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
             }
             // People reach it from elsewhere, so it is no reason to refuse them that this machine can't.
             Err(e) => {
+                ensure!(!through(r), "can't reach {} at {at}", Provider::of(r).name());
                 tracing::warn!("{}: can't reach {at} from here to try the key: {}", r.name, e.without_url());
                 return Ok(false);
             }
@@ -288,6 +347,17 @@ async fn settle(r: &Guarded, k: &Key, until: Instant) -> Result<bool> {
 }
 
 // ---- talking to a provider
+
+pub fn web(r: &Guarded) -> Result<reqwest::ClientBuilder> {
+    let mut web = Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).https_only(r.tls != "off").user_agent(concat!("pintu/", env!("CARGO_PKG_VERSION")));
+    if !r.tls_ca.is_empty() {
+        let pem = std::fs::read(&r.tls_ca).with_context(|| format!("can't read {}", r.tls_ca))?;
+        for c in reqwest::Certificate::from_pem_bundle(&pem)? {
+            web = web.add_root_certificate(c);
+        }
+    }
+    Ok(web)
+}
 
 struct Http {
     web: Client,
@@ -301,13 +371,7 @@ struct Http {
 impl Http {
     fn new(r: &Guarded) -> Result<Http> {
         let who = Provider::of(r);
-        let mut web = Client::builder().timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).https_only(r.tls != "off").user_agent(concat!("pintu/", env!("CARGO_PKG_VERSION")));
-        if !r.tls_ca.is_empty() {
-            let pem = std::fs::read(&r.tls_ca).with_context(|| format!("can't read {}", r.tls_ca))?;
-            for c in reqwest::Certificate::from_pem_bundle(&pem)? {
-                web = web.add_root_certificate(c);
-            }
-        }
+        let web = web(r)?.timeout(Duration::from_secs(10));
         Ok(Http { web: web.build()?, who, api: Provider::api(r).into(), id: r.filled(&r.key)?, secret: r.filled(&r.secret)?, r: r.clone() })
     }
     fn get(&self, path: &str) -> RequestBuilder {
@@ -335,7 +399,7 @@ impl Http {
         if status.is_success() || (deletes && status == StatusCode::NOT_FOUND) {
             return Ok(v);
         }
-        let why = v["errors"][0]["message"].as_str().or(v["message"].as_str()).unwrap_or("no reason given");
+        let why = v["errors"][0]["message"].as_str().or(v["errors"][0]["reason"].as_str()).or(v["message"].as_str()).unwrap_or("no reason given");
         bail!("{} refuses: {why} ({})", self.who.name(), status.as_u16())
     }
 }
@@ -350,7 +414,7 @@ fn last(here: &[Value], seen: usize, total: &Value, full: usize) -> bool {
 fn word(v: &Value, k: &str) -> Result<String> {
     v[k].as_str().filter(|s| !s.is_empty()).map(String::from).with_context(|| format!("the provider gave a strange answer, without {k}"))
 }
-fn now() -> String {
+pub fn now() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
 }
 
@@ -384,6 +448,24 @@ async fn digitalocean_ids(h: &Http, account: &str) -> Result<Vec<String>> {
         }
     }
     bail!("there are more keys at DigitalOcean than pintu can look through")
+}
+
+// ---- Linode: a key for one bucket. It has no end of its own either
+
+const LINODE: &str = "/v4/object-storage";
+
+async fn linode_ids(h: &Http, account: &str) -> Result<Vec<String>> {
+    let (mut out, mut seen) = (vec![], 0);
+    for page in 1..=200 {
+        let v = h.ask(h.get(&format!("{LINODE}/keys?page_size=500&page={page}"))).await?;
+        let here = list(&v["data"]);
+        out.extend(here.iter().filter(|k| k["label"] == account).filter_map(|k| k["id"].as_i64()).map(|id| id.to_string()));
+        seen += here.len();
+        if last(here, seen, &v["results"], 500) {
+            return Ok(out);
+        }
+    }
+    bail!("there are more keys at Linode than pintu can look through")
 }
 
 // ---- Backblaze: an application key for one bucket
@@ -621,43 +703,74 @@ async fn iam(h: &Http, action: &str, more: &[(&str, &str)]) -> Result<String> {
 
 /// All that stands between <name> and </name>. The answers of AWS are this simple.
 fn tags(xml: &str, name: &str) -> Vec<String> {
-    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
-    xml.split(&open).skip(1).filter_map(|x| x.split_once(&close)).map(|(x, _)| x.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")).collect()
+    pieces(xml, name).into_iter().map(|x| x.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")).collect()
 }
-fn tag(xml: &str, name: &str) -> Option<String> {
+/// The same, just as it is written there.
+pub fn pieces<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    xml.split(open.as_str()).skip(1).filter_map(|x| x.split_once(close.as_str())).map(|(x, _)| x).collect()
+}
+pub fn tag(xml: &str, name: &str) -> Option<String> {
     tags(xml, name).into_iter().next()
 }
 
-fn percent(s: &str) -> String {
+pub fn percent(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+/// The other way round. Nothing when a % isn't followed by two digits.
+pub fn unpercent(s: &str) -> Option<Vec<u8>> {
+    let (mut out, mut rest) = (Vec::with_capacity(s.len()), s.as_bytes());
+    while let Some((&b, more)) = rest.split_first() {
+        rest = more;
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let digit = |i: usize| rest.get(i).and_then(|x| (*x as char).to_digit(16));
+        out.push((digit(0)? * 16 + digit(1)?) as u8);
+        rest = &rest[2..];
+    }
+    Some(out)
 }
 
 /// AWS Signature Version 4, which every S3 understands. Headers and the parts of the query come in the order of the alphabet.
-struct Signer<'a> {
-    id: &'a str,
-    secret: &'a str,
-    region: &'a str,
-    service: &'a str,
+pub struct Signer<'a> {
+    pub id: &'a str,
+    pub secret: &'a str,
+    pub region: &'a str,
+    pub service: &'a str,
+}
+pub fn mac(key: &[u8], text: &str) -> [u8; 32] {
+    let mut m = Hmac::<Sha256>::new_from_slice(key).unwrap_or_else(|_| unreachable!("any length fits"));
+    m.update(text.as_bytes());
+    m.finalize().into_bytes().into()
 }
 impl Signer<'_> {
     fn header(&self, method: &str, path: &str, query: &str, headers: &[(&str, &str)], body: &[u8]) -> String {
-        let mac = |key: &[u8], text: &str| {
-            let mut m = Hmac::<Sha256>::new_from_slice(key).unwrap_or_else(|_| unreachable!("any length fits"));
-            m.update(text.as_bytes());
-            m.finalize().into_bytes()
-        };
+        self.header_for(method, path, query, headers, &hex::encode(Sha256::digest(body)))
+    }
+    /// `content` is the hash of the body, or the word that stands in its place.
+    pub fn header_for(&self, method: &str, path: &str, query: &str, headers: &[(&str, &str)], content: &str) -> String {
+        let signed = headers.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(";");
         let date = headers.iter().find(|(k, _)| *k == "x-amz-date").map(|(_, v)| *v).unwrap_or_default();
-        let day = date.split('T').next().unwrap_or_default();
+        format!("AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={signed}, Signature={}", self.id, self.scope(date), self.signature(method, path, query, headers, content))
+    }
+    pub fn signature(&self, method: &str, path: &str, query: &str, headers: &[(&str, &str)], content: &str) -> String {
+        let date = headers.iter().find(|(k, _)| *k == "x-amz-date").map(|(_, v)| *v).unwrap_or_default();
         let signed = headers.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(";");
         let lines: String = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
-        let request = format!("{method}\n{path}\n{query}\n{lines}\n{signed}\n{}", hex::encode(Sha256::digest(body)));
-        let scope = format!("{day}/{}/{}/aws4_request", self.region, self.service);
-        let text = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{}", hex::encode(Sha256::digest(request.as_bytes())));
-        let mut key = mac(format!("AWS4{}", self.secret).as_bytes(), day);
+        let request = format!("{method}\n{path}\n{query}\n{lines}\n{signed}\n{content}");
+        self.seal(date, &format!("AWS4-HMAC-SHA256\n{date}\n{}\n{}", self.scope(date), hex::encode(Sha256::digest(request.as_bytes()))))
+    }
+    pub fn scope(&self, date: &str) -> String {
+        format!("{}/{}/{}/aws4_request", date.split('T').next().unwrap_or_default(), self.region, self.service)
+    }
+    pub fn seal(&self, date: &str, text: &str) -> String {
+        let mut key = mac(format!("AWS4{}", self.secret).as_bytes(), date.split('T').next().unwrap_or_default());
         for part in [self.region, self.service, "aws4_request"] {
             key = mac(&key, part);
         }
-        format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={}", self.id, hex::encode(mac(&key, &text)))
+        hex::encode(mac(&key, text))
     }
 }
 
@@ -696,7 +809,7 @@ mod tests {
 
     #[test]
     fn settings_cant_widen_a_policy() {
-        assert!(["s3", "r2", "b2", "spaces"].iter().all(|k| verify(&bucket(k)).is_ok()));
+        assert!(["s3", "r2", "b2", "spaces", "linode", "hetzner"].iter().all(|k| verify(&bucket(k)).is_ok()));
         let mut own = bucket("minio");
         assert!(verify(&own).unwrap_err().to_string().contains("address of MinIO"));
         own.endpoint = "https://files.acme.test:9000/".into();

@@ -2,7 +2,7 @@
 import { html, $, on, post, confirmDialog, submit, busy, dt, ic, block, codeInput } from './lib.js';
 import { codeBlock, info, sh } from './ui.js';
 import { changed } from './live.js';
-import { installCommand, loginCommand, command, page, head, empty, note, brand, copyLine } from './common.js';
+import { installCommand, loginCommand, command, page, head, empty, note, brand, copyLine, throughAgent } from './common.js';
 
 const WHAT = {
   ssh: 'This signs you in to the server. Your key is made for this one time and thrown away afterwards.',
@@ -10,18 +10,19 @@ const WHAT = {
   tcp: 'This opens the port on your own computer, until you press Ctrl-C.',
 };
 const CLUSTER = 'This opens the cluster on your own computer and writes a kubeconfig for it, for kubectl, Lens or k9s. The one you have already stays as it is. The account disappears when you press Ctrl-C.';
+const STORAGE = 'This opens the bucket on your own computer and shows an address and a key. Paste them into the program you already use, like Cyberduck or rclone. They stop working when you press Ctrl-C.';
 const DATABASE = 'This opens the database on your own computer and shows an address, user and password. Paste them into the program you already use. The account disappears when you press Ctrl-C.';
 
 /** How to use an access that someone has. */
 export function connectHelp(g) {
-  const r = g.resource, files = r.kind === 's3', cluster = r.kind === 'kubernetes', direct = files || (g.direct && !['ssh', 'logs'].includes(r.kind));
+  const r = g.resource, files = r.kind === 's3' && !throughAgent(r), cluster = r.kind === 'kubernetes', direct = files || (g.direct && !['ssh', 'logs'].includes(r.kind));
   const here = files ? html`Make a key here, and paste it into the program you already use, like Cyberduck or rclone. It opens the files directly at the provider, and is deleted when its time is over.`
     : cluster ? html`Make an account here, and use its kubeconfig with kubectl, Lens or k9s. It works at <b>${g.direct}</b>, and is deleted when its time is over.`
     : html`Make an account here, and paste it into the program you already use, like DBeaver or Compass. It works at <b>${g.direct}</b>, and is deleted when its time is over.`;
   const m = info({
     title: `Connect to ${r.name}`, close: 'Close', primary: false,
     body: html`${direct ? html`<p class="muted">${here}</p>
-      <div><button type="button" class="btn primary" data-make>${ic(files ? 'key' : 'plug')}${files ? 'Make a key now' : 'Make an account now'}</button></div>` : html`<p class="muted">${WHAT[r.kind] || (cluster ? CLUSTER : DATABASE)}</p>`}
+      <div><button type="button" class="btn primary" data-make>${ic(files ? 'key' : 'plug')}${files ? 'Make a key now' : 'Make an account now'}</button></div>` : html`<p class="muted">${WHAT[r.kind] || (cluster ? CLUSTER : r.kind === 's3' ? STORAGE : DATABASE)}</p>`}
       ${codeBlock(command(r, g.level), 'bash', { title: direct ? 'Or on the command line' : 'On your computer' })}
       ${r.kind === 'ssh' ? html`<p class="hint">For scp, sftp or another program, add --tunnel to get the settings instead.</p>` : ''}${r.recorded ? note('terminal', html`<b>What you do there is recorded.</b> Admins and auditors can look at it afterwards.`) : ''}
       <details class="adv"><summary>${ic('chevron')}First time on this computer?</summary><div class="body">${codeBlock(`${installCommand()}\n${loginCommand()}`, 'bash', { title: 'Mac or Linux' })}<p class="hint">On Windows, download pintu.exe from the releases on GitHub, then run the second line.</p></div></details>`,

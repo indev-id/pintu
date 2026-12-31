@@ -85,7 +85,7 @@ fn main() {
 async fn start() {
     // More than one of our libraries brings encryption along, so say which one counts.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let filter = tracing_subscriber::EnvFilter::try_from_env("PINTU_LOG").unwrap_or_else(|_| "warn,pintu=info".into());
+    let filter = tracing_subscriber::EnvFilter::try_from_env("PINTU_LOG").unwrap_or_else(|_| "warn,pintu=info,tiberius=off".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_writer(std::io::stderr).with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr())).init();
     let done = match Args::parse().cmd {
         Cmd::Client(c) => cli::main(c).await,

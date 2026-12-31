@@ -1,7 +1,7 @@
 //! Makes accounts and takes them away again, for every kind of resource.
 
 use super::config::Guarded;
-use super::{k8s, mongo, mysql, postgres, redis, s3, ssh};
+use super::{files, k8s, mongo, mssql, mysql, postgres, redis, s3, ssh};
 use anyhow::{Context, Result};
 use pintu_core::proto::{Credentials, Kind, Start};
 use std::time::Duration;
@@ -59,8 +59,10 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, key: &str, state: &st
         match r.kind()? {
             Kind::Postgres => postgres::create(r, s, account, &password).await?,
             Kind::Mysql => mysql::create(r, s, account, &password).await?,
+            Kind::Mssql => mssql::create(r, s, account, &password).await?,
             Kind::Mongodb => mongo::create(r, s, account, &password).await?,
             Kind::Redis => redis::create(r, s, account, &password).await?,
+            Kind::S3 if s3::through(r) => files::open(r, s, account, state, &mut c).await?,
             Kind::S3 => s3::create(r, s, account, key, &mut c).await?,
             Kind::Kubernetes => k8s::create(r, s, account, &mut c).await?,
             Kind::Ssh => {
@@ -95,8 +97,11 @@ pub async fn remove(r: &Guarded, account: &str, key: &str, access: i64) -> Resul
         match r.kind()? {
             Kind::Postgres => postgres::remove(r, account).await,
             Kind::Mysql => mysql::remove(r, account).await,
+            Kind::Mssql => mssql::remove(r, account).await,
             Kind::Mongodb => mongo::remove(r, account).await,
             Kind::Redis => redis::remove(r, account).await,
+            // Nothing was made there. Once the access is over, the agent lets nobody through.
+            Kind::S3 if s3::through(r) => Ok(()),
             Kind::S3 => s3::remove(r, account, key).await,
             Kind::Kubernetes => k8s::remove(r, account).await,
             // These have no account. Closing the connections is all there is to do.
@@ -113,8 +118,10 @@ pub async fn check(r: &Guarded) -> Result<String> {
         match r.kind()? {
             Kind::Postgres => postgres::check(r).await,
             Kind::Mysql => mysql::check(r).await,
+            Kind::Mssql => mssql::check(r).await,
             Kind::Mongodb => mongo::check(r).await,
             Kind::Redis => redis::check(r).await,
+            Kind::S3 if s3::through(r) => files::check(r).await,
             Kind::S3 => s3::check(r).await,
             Kind::Kubernetes => k8s::check(r).await,
             Kind::Logs => {

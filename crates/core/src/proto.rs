@@ -18,6 +18,8 @@ pub enum Kind {
     Ssh,
     Postgres,
     Mysql,
+    /// Microsoft SQL Server.
+    Mssql,
     Mongodb,
     Redis,
     Logs,
@@ -30,14 +32,17 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Kubernetes, Kind::Tcp];
+    pub const ALL: [Kind; 10] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mssql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Kubernetes, Kind::Tcp];
     /// Others that work like the first one of their kind, and have a name and a logo of their own.
-    pub const BRANDS: [&str; 7] = ["mariadb", "valkey", "r2", "b2", "spaces", "minio", "silo"];
+    pub const BRANDS: [&str; 10] = ["mariadb", "valkey", "r2", "b2", "spaces", "linode", "hetzner", "gcs", "minio", "silo"];
+    /// Files that people reach through the agent, because the provider can't make a key for one person, or only slowly.
+    pub const THROUGH_AGENT: [&str; 2] = ["hetzner", "gcs"];
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Ssh => "ssh",
             Kind::Postgres => "postgres",
             Kind::Mysql => "mysql",
+            Kind::Mssql => "mssql",
             Kind::Mongodb => "mongodb",
             Kind::Redis => "redis",
             Kind::Logs => "logs",
@@ -51,10 +56,11 @@ impl Kind {
             "ssh" | "linux" | "server" => Some(Kind::Ssh),
             "postgres" | "postgresql" | "pg" => Some(Kind::Postgres),
             "mysql" | "mariadb" => Some(Kind::Mysql),
+            "mssql" | "sqlserver" => Some(Kind::Mssql),
             "mongodb" | "mongo" => Some(Kind::Mongodb),
             "redis" | "valkey" => Some(Kind::Redis),
             "logs" | "log" | "files" => Some(Kind::Logs),
-            "s3" | "r2" | "b2" | "spaces" | "minio" | "silo" => Some(Kind::S3),
+            "s3" | "r2" | "b2" | "spaces" | "linode" | "hetzner" | "gcs" | "minio" | "silo" => Some(Kind::S3),
             "kubernetes" | "k8s" | "k3s" => Some(Kind::Kubernetes),
             "tcp" | "port" => Some(Kind::Tcp),
             _ => None,
@@ -67,7 +73,7 @@ impl Kind {
     /// What someone can be allowed to do. For ssh these are the Linux users to sign in as, which only the agent knows.
     pub fn levels(self) -> &'static [&'static str] {
         match self {
-            Kind::Postgres | Kind::Mysql | Kind::Mongodb => &["read", "write", "schema"],
+            Kind::Postgres | Kind::Mysql | Kind::Mssql | Kind::Mongodb => &["read", "write", "schema"],
             Kind::Redis | Kind::S3 => &["read", "write"],
             // The roles that every cluster has.
             Kind::Kubernetes => &["view", "edit", "admin"],
@@ -81,6 +87,7 @@ impl Kind {
             Kind::Ssh => 22,
             Kind::Postgres => 5432,
             Kind::Mysql => 3306,
+            Kind::Mssql => 1433,
             Kind::Mongodb => 27017,
             Kind::Redis => 6379,
             Kind::Kubernetes => 6443,

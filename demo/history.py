@@ -16,12 +16,15 @@ REASONS = {
     "media": ["New pictures for the sale", "The press needs the logo"],
     "backups": ["Check that last night is there"],
     "assets": ["Upload the new styles", ""],
+    "uploads": ["The form of customer {n} is missing a page"],
+    "archive": ["Contract with the roastery", "Papers for the tax office"],
+    "analytics": ["Visitors of last month", "Numbers for the board"],
     "photos": ["Pictures of the party", "A better picture of product {n}"],
     "shop-logs": ["Checkout is slow", "Errors after the update", "Find the payment of order {n}", ""],
     "reports-db": ["Orders of last month", "Numbers for the board"],
     "mailbox": ["Look for the mail of a customer"],
 }
-LIKELY = {"orders-db": 9, "shop-logs": 7, "web-1": 5, "catalog": 5, "billing-db": 4, "shop-db": 3, "cache": 3, "invoices": 3, "media": 2, "assets": 2, "photos": 2, "backups": 1, "reports-db": 2, "sessions": 2, "mailbox": 1}
+LIKELY = {"orders-db": 9, "shop-logs": 7, "web-1": 5, "catalog": 5, "billing-db": 4, "shop-db": 3, "cache": 3, "invoices": 3, "media": 2, "assets": 2, "photos": 2, "uploads": 1, "archive": 1, "analytics": 2, "backups": 1, "reports-db": 2, "sessions": 2, "mailbox": 1}
 ASKERS = {"budi": 6, "eko": 4, "cici": 3, "gita": 3, "joko": 2, "hadi": 1}
 
 

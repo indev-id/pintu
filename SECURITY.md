@@ -13,6 +13,8 @@ account for each system that doesn't depend on pintu.
 - **Accounts are written down before they are made**, so a crash can't leave one that nobody knows about.
 - **The end is enforced where the account is**: by the agent, also without a connection, and by PostgreSQL, sshd, Amazon S3,
   Cloudflare R2, Backblaze B2, MinIO, Silo and Kubernetes themselves.
+- **At Hetzner and Google nobody but the agent has a key.** People go through it, and it lets only through what it knows to be harmless: files
+  in this bucket and folder, and only to read when that is all they may.
 - **Ending means ending.** Open connections are cut and running queries stopped.
 - **Accounts only work through the tunnel** in MySQL and MongoDB, unless you set `direct`.
 - **A code from the phone** at every use and every approval, and no code works twice.
@@ -45,9 +47,9 @@ account for each system that doesn't depend on pintu.
   database, so the encryption helps with a lost backup, not with someone who is root there. `PINTU_KEY` can come from a secret store instead. Send the webhook elsewhere to have a copy.
 - **What makes keys for files is worth a lot.** At Amazon a boundary keeps it to your bucket, and in MinIO and Silo the user of the
   agent does, as long as it is no admin. The token for Cloudflare and the key for
-  Backblaze can make others with any right in that account, because the providers have nothing smaller. Keep that agent on a machine
+  Backblaze can make others with any right in that account, because the providers have nothing smaller. The token for Linode reaches every bucket of the account, and the key from Hetzner every one of its project. Keep that agent on a machine
   that few people reach, and allow the token for Cloudflare only from its address.
-- **A key for files works from everywhere** until its end, for whoever has it, because people reach the provider directly. pintu knows
+- **A key for files works from everywhere** until its end, for whoever has it, because people reach the provider directly (not at Hetzner and Google). pintu knows
   who had a key and when, but not which files they opened. The logs of your provider show that, with the name of the key.
 - **pintu doesn't watch what people do** in a database. It knows who, when, what and how much. Use the audit log of your
   database for queries: the user name tells who it was.

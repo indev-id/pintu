@@ -95,16 +95,18 @@ export const installCommand = () => `curl -fsSL ${location.origin}/install.sh | 
 // ------------------------------------------------------------------ pictures
 /** What pintu can guard: [name, icon, color]. */
 const KINDS = {
-  ssh: ['Linux server', 'terminal', 4], postgres: ['PostgreSQL', 'database', 0], mysql: ['MySQL', 'database', 6], mongodb: ['MongoDB', 'database', 5],
+  ssh: ['Linux server', 'terminal', 4], postgres: ['PostgreSQL', 'database', 0], mysql: ['MySQL', 'database', 6], mssql: ['SQL Server', 'database', 3], mongodb: ['MongoDB', 'database', 5],
   redis: ['Redis', 'zap', 3], kubernetes: ['Kubernetes', 'server', 0], logs: ['Logs', 'file', 1], s3: ['Amazon S3', 'folder', 5], tcp: ['Port', 'link', 7],
 };
 /** What has a logo in /static/logos. */
 const BRANDS = {
-  ssh: 'Linux', postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', redis: 'Redis', valkey: 'Valkey',
-  kubernetes: 'Kubernetes', s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces', minio: 'MinIO', silo: 'Silo',
+  ssh: 'Linux', postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mssql: 'SQL Server', mongodb: 'MongoDB', redis: 'Redis', valkey: 'Valkey',
+  kubernetes: 'Kubernetes', s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces', linode: 'Linode Object Storage', hetzner: 'Hetzner Object Storage', gcs: 'Google Cloud Storage', minio: 'MinIO', silo: 'Silo',
   claude: 'Claude Code', cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', gemini: 'Gemini CLI', mcp: 'Model Context Protocol',
   slack: 'Slack', apple: 'macOS', windows: 'Windows',
 };
+/** Files that people reach through the agent, like a database, and not with a key at the provider. */
+export const throughAgent = (r) => ['hetzner', 'gcs'].includes(r.brand);
 export const brand = (name, cls = '') => html`<span class="klogo ${cls}" title="${BRANDS[name]}"><img src="/static/logos/${name}.svg" alt=""></span>`;
 export const kindName = (r) => (r.brand && r.brand !== r.kind && BRANDS[r.brand]) || KINDS[r.kind]?.[0] || r.kind;
 export const kindIcon = (r) => {

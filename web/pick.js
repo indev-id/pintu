@@ -90,7 +90,7 @@ const WHY = {
   tcp: { any: ['Open the tool behind it', 'Check that it answers', 'Look into a connection that fails'] },
 };
 const GIVE = ['On call this week', 'Helps with a release', 'New in the team', 'Works on it until the project is done'];
-const reasons = (r, level) => { const w = WHY[['postgres', 'mysql'].includes(r.kind) ? 'sql' : r.kind] || WHY.tcp; return w[level] || w.any || w.read; };
+const reasons = (r, level) => { const w = WHY[['postgres', 'mysql', 'mssql'].includes(r.kind) ? 'sql' : r.kind] || WHY.tcp; return w[level] || w.any || w.read; };
 export const ideas = (list) => html`<div class="ideas" aria-label="Suggestions">${list.map((t) => html`<button type="button" data-idea="${t}">${ic('plus')}${t}</button>`)}</div>`;
 export const askIdeas = (r, level) => ideas(reasons(r, level));
 export const giveIdeas = () => ideas(GIVE);

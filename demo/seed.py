@@ -54,7 +54,7 @@ say("Waiting for the agents")
 
 def guarded():
     found = anna.do("GET", "/resources")
-    return found if len(found) == 21 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
+    return found if len(found) == 25 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
 
 
 found = wait(guarded, 180)
@@ -134,10 +134,14 @@ for name, rules, teams in (
     ("media", {"*": either}, []),
     ("backups", {"*": both}, ["Backend", "Finance"]),
     ("assets", {"*": free}, []),
+    ("uploads", {"*": either}, []),
+    ("archive", {"*": both}, []),
+    ("analytics", {"read": free, "write": either}, []),
     ("photos", {"read": free, "write": either}, []),
     ("shop-logs", {"*": free}, []),
     ("web-1", {"ops": both}, []),
     ("reports-db", {"*": either}, []),
+    ("crm-db", {"*": either}, []),
     ("legacy-db", {"*": free}, ["Backend"]),
     ("shop-dev", {"*": runs_it}, []),
     ("shop-prod", {"view": runs_it, "edit": runs_it2}, []),
@@ -241,6 +245,7 @@ give(anna, "budi", "mailbox", "connect", 45, "Find one mail")
 give(anna, "budi", "shop-db", "write", 30 * DAY, "Try it with DBeaver")
 give(anna, "budi", "invoices", "read", 30 * DAY, "Try it with a program for files")
 give(anna, "budi", "photos", "write", 30 * DAY, "Try it with Cyberduck")
+give(anna, "budi", "archive", "write", 30 * DAY, "Try it with a program for files")
 give(anna, "budi", "shop-dev", "edit", 30 * DAY, "Try it with kubectl")
 give(eko, "cici", "shop-dev", "edit", 480, "Help with the new checkout")
 give(anna, "cici", "orders-db", "read", None, "On call")

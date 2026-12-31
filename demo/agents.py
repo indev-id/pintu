@@ -54,6 +54,10 @@ def web(step):
         dict(name="media", kind="r2", note="Pictures for the shop and the press", bucket="media", account=cloud.ACCOUNT, secret=cloud.MAKERS["r2"], api=f"{at}/client/v4", **files),
         dict(name="backups", kind="b2", note="Copies of the databases, one for each night", bucket="backups", region="eu-central-003", key=cloud.MAKERS["b2"][0], secret=cloud.MAKERS["b2"][1], api=at, **files),
         dict(name="assets", kind="spaces", note="Styles and scripts of the website", bucket="assets", region="fra1", secret=cloud.MAKERS["do"], api=at, **files),
+        dict(name="uploads", kind="linode", note="Forms that customers sent", bucket="uploads", region="nl-ams", secret=cloud.MAKERS["linode"], api=at, **files),
+        # These two stand for buckets at Hetzner and Google. People reach them through this agent, so its address is enough.
+        dict(name="archive", kind="hetzner", note="Contracts and old papers", bucket="archive", region="fsn1", key="agent-files", secret="demo-pintu", **{**files, "endpoint": "http://photos:9000"}),
+        dict(name="analytics", kind="gcs", note="Visitors and orders, day by day", bucket="analytics", key="agent-files", secret="demo-pintu", **{**files, "endpoint": "http://photos:9000"}),
         dict(name="photos", kind="silo", note="Pictures of the shop and the team", bucket="photos", key="agent-photos", secret="demo-pintu", api="http://photos:9000", **{**files, "endpoint": "http://localhost:3929"}),
         dict(name="shop-logs", kind="logs", note="What the shop is doing", levels=["read"], files=["/var/log/shop/*.log"]),
         dict(name="web-1", kind="ssh", note="The server of the shop", levels=["deploy", "ops"], address="127.0.0.1:22", record=True),
@@ -74,6 +78,7 @@ else:
     join("office-1")
     guard("office-1", [
         dict(name="reports-db", kind="postgres", note="Monthly numbers", levels=["read"], url=PG.format("demo-pintu", "reports"), tls="off"),
+        dict(name="crm-db", kind="mssql", note="Customers and calls", levels=["read", "write"], url="mssql://pintu_admin:demo-pintu@crm-db/crm", tls="off"),
         dict(name="office-logs", kind="logs", note="The door and the printer", levels=["read"], files=["/var/log/shop/*.log"]),
     ])
     office = subprocess.Popen(["pintu", "agent", *place("office-1"), "run"])

@@ -1,7 +1,7 @@
 The logos belong to their owners. They are here only to show what a thing is.
 
-Amazon S3, Cloudflare (r2) and DigitalOcean (spaces) come from https://github.com/gilbarbara/logos, and Backblaze (b2)
-and MinIO from https://github.com/simple-icons/simple-icons. Both are CC0 1.0, in the public domain. Silo comes from its own
+Amazon S3, Cloudflare (r2), DigitalOcean (spaces), Linode and Google Cloud (gcs) come from https://github.com/gilbarbara/logos,
+and Backblaze (b2), Hetzner and MinIO from https://github.com/simple-icons/simple-icons. Both are CC0 1.0, in the public domain. Silo comes from its own
 repository, https://github.com/pgsty/silo.
 
 Claude Code (claude), Cursor, OpenAI (codex), Gemini and the Model Context Protocol (mcp) come from Lobe Icons 1.107.0,

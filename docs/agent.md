@@ -58,6 +58,40 @@ GRANT CONNECTION_ADMIN ON *.* TO pintu_admin;     -- to end open connections. Ma
 Accounts can't make triggers, events, procedures or views. Those work in the name of whoever made them, so they would keep
 going after the account is gone, or stop working for everyone.
 
+## SQL Server
+
+Make a login for the agent. Run this as an admin of the server, in `sqlcmd` or Management Studio. `billing` is the database to open:
+
+```sql
+USE master;
+CREATE LOGIN pintu_admin WITH PASSWORD = 'something long';
+GRANT ALTER ANY LOGIN TO pintu_admin;
+GRANT ALTER ANY CONNECTION, VIEW SERVER STATE TO pintu_admin;     -- to end open connections
+GO
+USE billing;
+CREATE USER pintu_admin FOR LOGIN pintu_admin;
+GRANT ALTER ANY USER TO pintu_admin;
+GRANT SELECT, INSERT, UPDATE, DELETE TO pintu_admin WITH GRANT OPTION;
+-- only for the level "schema":
+GRANT REFERENCES, CREATE TABLE, CREATE VIEW TO pintu_admin WITH GRANT OPTION;
+GRANT ALTER ON SCHEMA::dbo TO pintu_admin WITH GRANT OPTION;     -- and the same for each other schema
+GO
+```
+
+```bash
+sudo pintu agent add --kind mssql --name billing-db --levels read,write     # asks for mssql://pintu_admin:…@db.internal/billing
+```
+
+- Tested with SQL Server 2022. If another version gives you trouble, please [tell us](https://github.com/indev-id/pintu/issues).
+- Each use gets a login, and a user for it in this one database. SQL Server has no end date for logins, so here the agent alone takes care
+  of it.
+- With `schema`, people change tables in the schemas that you listed there, and can't make new schemas. Their tables stay when the account goes.
+- **`schema` is close to owning the server.** People can change triggers and procedures. Those stay after their access, and run with the rights of
+  whoever uses that table next. If that is an admin of the server, they could make a lasting login that way. So give it only to people you
+  would trust with the whole server, and don't let programs sign in as `sa`.
+- The server has to accept SQL logins, and not only those of Windows. Azure SQL Database can't be guarded yet.
+- People turn on "Trust server certificate" in their program, because they reach the server through an address on their own computer.
+
 ## MongoDB
 
 ```js
@@ -153,13 +187,14 @@ clusters that they reach anyway.
 This was tested on a real k3s. The managed ones of Amazon, Google and Azure have the same roles and should work, but nobody has tried yet.
 Please [tell us](https://github.com/indev-id/pintu/issues) what you find.
 
-## Files in S3, R2, B2, Spaces and MinIO
+## Files in S3, R2, Google, Hetzner and others
 
 Each use gets a key of its own for one bucket, made with the API of the provider and deleted afterwards. People paste it into
 Cyberduck, rclone or the aws command and reach the provider directly, so there is no tunnel. `read` lists and downloads.
-`write` also uploads, replaces and deletes.
+`write` also uploads, replaces and deletes. Hetzner and Google can't make such keys, or need minutes for it, so there
+[people go through the agent](#hetzner-and-google-cloud-storage).
 
-This is new. MinIO and Silo were tested for real, the four others only against programs that stand in for them. Try it with a
+This is new. MinIO and Silo were tested for real, all others only against programs that stand in for them. Try it with a
 bucket that doesn't matter first, and please [tell us](https://github.com/indev-id/pintu/issues) what you find.
 
 One agent is enough for all buckets, and it can run on the same machine as pintu. What makes the keys stays with the agent.
@@ -170,10 +205,12 @@ One agent is enough for all buckets, and it can run on the same machine as pintu
 | Cloudflare R2 | `r2` | A token that may make tokens | No | Yes |
 | Backblaze B2 | `b2` | A key that may make keys | Yes | Yes |
 | DigitalOcean Spaces | `spaces` | A token that may make Spaces keys | No | No |
+| Linode | `linode` | A token that may make keys | No | No |
 | MinIO, Silo | `minio`, `silo` | A user that may only open this bucket | Yes | Yes |
+| Hetzner, Google | `hetzner`, `gcs` | The agent itself, for the way through it | Yes | Yes |
 
-"Ends by itself" means that the provider turns the key away after its time, even when the agent is gone. A Spaces key only
-goes away when the agent removes it.
+"Ends by itself" means that the provider turns the key away after its time, even when the agent is gone. A key of Spaces or Linode
+only goes away when the agent removes it.
 
 ### Amazon S3
 
@@ -247,6 +284,58 @@ Under **API → Tokens**, generate a token with custom scopes: only `spaces_key`
 sudo pintu agent add --kind spaces --name assets --levels read,write --bucket acme-assets --region fra1
 ```
 
+### Linode
+
+In Cloud Manager, open your name, **API Tokens**, and create a personal access token with Read/Write for **Object Storage** and No Access for
+everything else.
+
+```bash
+sudo pintu agent add --kind linode --name uploads --levels read,write --bucket acme-uploads --region nl-ams
+```
+
+- The region is the one that Cloud Manager shows for the bucket.
+- Linode keeps a key to its bucket with a policy that it puts on the bucket itself. If your bucket has a policy of your own, that one is
+  replaced, so don't use this there.
+- Linode lets every key make new buckets and see the names of the ones you have, also a key of pintu. It can't open those.
+
+### Hetzner and Google Cloud Storage
+
+Hetzner has no API for keys, and at Google new keys can take minutes to work, and to stop. So the agent keeps one key and lets people through:
+`pintu connect` opens an address on their own computer, and shows a key that works only there. Each request goes to the agent, which
+looks at whose it is, which bucket and folder it is for, and whether it only reads. It then signs it with its own key.
+
+**Hetzner**: in the console, open the project, then **Security → S3 credentials**, and generate credentials.
+
+```bash
+sudo pintu agent add --kind hetzner --name backups --levels read,write --bucket acme-backups --region fsn1
+```
+
+**Google**: run this in Cloud Shell, in the project of the bucket. The last line shows the key once:
+
+```bash
+AGENT=pintu-agent@$(gcloud config get-value project).iam.gserviceaccount.com
+gcloud iam service-accounts create pintu-agent
+gcloud storage buckets add-iam-policy-binding gs://acme-reports \
+  --member "serviceAccount:$AGENT" --role roles/storage.objectAdmin
+gcloud storage hmac create "$AGENT"
+```
+
+```bash
+sudo pintu agent add --kind gcs --name reports --levels read,write --bucket acme-reports
+```
+
+- Access ends the moment it is over, and a download that is still running is cut off.
+- The log of the agent says who read, wrote or deleted which file.
+- The agent checks the checksums that programs send, and a damaged upload doesn't replace a good file. If a program says to write only when a file is
+  still the same, that holds too. Google doesn't know this for writing, so there the agent looks just before.
+- All files pass through the agent and pintu, so put the agent on a machine with a good line.
+- If you change the folder or the bucket in the settings, whoever is using it is cut off.
+- People can list, read, write, copy and delete files. Everything else stays closed: old versions, changing tags, links to share, and the settings of the
+  bucket.
+- The key from Hetzner opens every bucket of its project. Nobody but the agent has it, but put important buckets into a project of
+  their own.
+- This works through `pintu connect` only, so there is no **Make a key now** on the web page.
+
 ### MinIO and Silo
 
 Sign in where the `mc` command works, for example inside of the container of MinIO. It asks for the password of your admin:
@@ -292,8 +381,8 @@ sudo pintu agent add --kind minio --name invoices --levels read,write --bucket a
 
 ### Others
 
-Hetzner has no API for keys, and in RustFS a user without admin rights can't make them, so pintu can't guard these yet. Something that copies the
-IAM API of AWS may work as `s3` with `api` and `endpoint`. Nobody has tried that so far.
+Something else that speaks S3, like Wasabi, Scaleway or RustFS, may work as `hetzner` with its own `--endpoint` and `--region`: that needs nothing but a key.
+Something that copies the IAM API of AWS may work as `s3` with `api` and `endpoint`. Nobody has tried either so far.
 
 ## Log files
 

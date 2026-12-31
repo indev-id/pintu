@@ -25,8 +25,8 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Guarded {
     pub name: String,
-    /// Also "mariadb" and "valkey", which work like mysql and redis, and "r2", "b2", "spaces", "minio" and "silo",
-    /// which work like s3.
+    /// Also "mariadb" and "valkey", which work like mysql and redis, and "r2", "b2", "spaces", "linode", "hetzner", "gcs",
+    /// "minio" and "silo", which work like s3.
     pub kind: String,
     /// For databases: how the agent signs in to make accounts. `${NAME}` is replaced by an environment variable.
     /// For Kubernetes: the address of its API. Left out: the cluster that this agent runs in.
@@ -162,7 +162,7 @@ impl Guarded {
     /// The database that the url names.
     pub fn database(&self) -> Result<String> {
         let kind = self.kind()?;
-        if !matches!(kind, Kind::Postgres | Kind::Mysql | Kind::Mongodb) {
+        if !matches!(kind, Kind::Postgres | Kind::Mysql | Kind::Mssql | Kind::Mongodb) {
             return Ok(String::new());
         }
         let url = self.url()?;
