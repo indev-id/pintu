@@ -23,12 +23,14 @@ pub enum Kind {
     Logs,
     /// Files in S3, or with another provider that speaks like it. People reach it by themselves, with a key of their own.
     S3,
+    /// What runs in a cluster, with kubectl or any other program that takes a kubeconfig.
+    Kubernetes,
     /// Anything else that listens on a port. pintu opens the way, but makes no account.
     Tcp,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Tcp];
+    pub const ALL: [Kind; 9] = [Kind::Ssh, Kind::Postgres, Kind::Mysql, Kind::Mongodb, Kind::Redis, Kind::Logs, Kind::S3, Kind::Kubernetes, Kind::Tcp];
     /// Others that work like the first one of their kind, and have a name and a logo of their own.
     pub const BRANDS: [&str; 7] = ["mariadb", "valkey", "r2", "b2", "spaces", "minio", "silo"];
     pub fn as_str(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Kind {
             Kind::Redis => "redis",
             Kind::Logs => "logs",
             Kind::S3 => "s3",
+            Kind::Kubernetes => "kubernetes",
             Kind::Tcp => "tcp",
         }
     }
@@ -52,6 +55,7 @@ impl Kind {
             "redis" | "valkey" => Some(Kind::Redis),
             "logs" | "log" | "files" => Some(Kind::Logs),
             "s3" | "r2" | "b2" | "spaces" | "minio" | "silo" => Some(Kind::S3),
+            "kubernetes" | "k8s" | "k3s" => Some(Kind::Kubernetes),
             "tcp" | "port" => Some(Kind::Tcp),
             _ => None,
         }
@@ -65,6 +69,8 @@ impl Kind {
         match self {
             Kind::Postgres | Kind::Mysql | Kind::Mongodb => &["read", "write", "schema"],
             Kind::Redis | Kind::S3 => &["read", "write"],
+            // The roles that every cluster has.
+            Kind::Kubernetes => &["view", "edit", "admin"],
             Kind::Logs => &["read"],
             Kind::Tcp => &["connect"],
             Kind::Ssh => &[],
@@ -77,6 +83,7 @@ impl Kind {
             Kind::Mysql => 3306,
             Kind::Mongodb => 27017,
             Kind::Redis => 6379,
+            Kind::Kubernetes => 6443,
             Kind::Logs | Kind::S3 | Kind::Tcp => 0,
         }
     }
@@ -140,12 +147,13 @@ pub struct Credentials {
     pub username: String,
     #[serde(default)]
     pub password: String,
-    /// For storage this is the bucket.
+    /// For storage this is the bucket, for Kubernetes the namespace to start in.
     #[serde(default)]
     pub database: String,
     /// Storage: the name of the key, which goes with the password. `username` is what the provider calls it in its logs.
     #[serde(default)]
     pub access_key: String,
+    /// Kubernetes: the name in the certificate of the cluster, because people reach it at another address.
     #[serde(default)]
     pub endpoint: String,
     #[serde(default)]
@@ -153,6 +161,7 @@ pub struct Credentials {
     /// Storage: nothing outside of this folder is open.
     #[serde(default)]
     pub folder: String,
+    /// ssh: of the person. Kubernetes: of the authority of the cluster, in base64.
     #[serde(default)]
     pub certificate: String,
     /// The public keys of the server, so ssh knows it reached the right one.
@@ -192,15 +201,20 @@ pub enum ToAgent {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum FromAgent {
-    Hello { agent: i64, signature: String, protocol: u32, version: String, resources: Vec<Resource> },
+    Hello { agent: i64, signature: String, protocol: u32, version: String, #[serde(deserialize_with = "known")] resources: Vec<Resource> },
     Started { access: i64, credentials: Option<Credentials>, #[serde(default)] error: String },
     /// The account is gone. With an error it is locked at most, and the agent keeps trying.
     Ended { access: i64, #[serde(default)] error: String },
-    Resources { resources: Vec<Resource> },
+    Resources { #[serde(deserialize_with = "known")] resources: Vec<Resource> },
     /// A connection that was asked for with `Open` can't be made.
     NoStream { token: String, error: String },
     /// Someone is done, and this is what they did. Said again until the server has it.
     Recorded(Recorded),
+}
+
+/// Leaves out what this version has never heard of, so a newer agent still brings the rest.
+fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Resource>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(d)?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /// What an agent signs. The prefix keeps the signature useless for anything else.
@@ -246,6 +260,12 @@ mod tests {
     fn every_kind_and_brand_has_a_name() {
         assert!(Kind::ALL.iter().all(|k| Kind::parse(k.as_str()) == Some(*k)));
         assert!(Kind::BRANDS.iter().all(|b| Kind::parse(b).is_some_and(|k| k.as_str() != *b)));
+    }
+
+    #[test]
+    fn something_new_from_a_newer_agent_is_left_out() {
+        let say = r#"{"t":"resources","resources":[{"name":"db","kind":"postgres","levels":["read"]},{"name":"x","kind":"quantum","levels":["read"]}]}"#;
+        assert!(matches!(serde_json::from_str(say).unwrap(), FromAgent::Resources { resources } if resources.len() == 1 && resources[0].name == "db"));
     }
 
     #[test]

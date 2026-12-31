@@ -5,15 +5,15 @@ from codes import codes
 from people import PASSWORD, SHARED, Person, Tunnel, speak
 
 G = json.loads((SHARED / "guide.json").read_text())
-R, RES, U, P = G["requests"], G["resources"], G["users"], G["projects"]
+R, RES, U, P = G["requests"], G["resources"], G["users"], G["workspaces"]
 PINTU, MAIL = "http://{}localhost:3910{}", "http://localhost:3926"
 PEOPLE = [
     ("anna", "Anna Wijaya", "Admin", "Sees and sets up everything"),
     ("hadi", "Hadi Wibowo", "Admin", "The second admin, who can approve what Anna asks for"),
     ("dewi", "Dewi Putri", "Auditor", "Sees everything, changes nothing, and approves as a database owner"),
     ("budi", "Budi Santoso", "Member", "Asks a lot: an example of nearly every answer"),
-    ("cici", "Cici Lestari", "Member", "Asks, and approves for others"),
-    ("eko", "Eko Prasetyo", "Member", "In two projects, and is reading a log right now"),
+    ("cici", "Cici Lestari", "Member", "Looks after the workspace Webshop, asks, and approves for others"),
+    ("eko", "Eko Prasetyo", "Member", "Looks after Webshop testing, and is reading a log right now"),
     ("gita", "Gita Rahma", "Member", "Finance. Entered five wrong codes, and is using the cache right now"),
     ("indah", "Indah Permata", "Member", "Never signed in: starts with the authenticator app and the first steps"),
 ]
@@ -41,16 +41,32 @@ def mail(who):
 
 
 SECTIONS = [
+    ("New: two looks, workspaces, managers and pictures", [
+        ("The admin panel, to set up and look back. You can't give access in there. The switch is at the bottom of the menu", [("As Anna", pintu("/"))]),
+        ("The team view, to ask, approve and give. Members only have this one", [("As Budi", pintu("/", "budi"))]),
+        ("Switch between workspaces, at the top of the page. Production has a red mark", [("As Budi", pintu("/", "budi"))]),
+        ("A manager looks after a workspace: brings people in, takes them out, gives access", [("As Cici, Webshop", pintu(f"/workspaces/{P['webshop']}", "cici")), ("As Eko, Webshop testing", pintu(f"/workspaces/{P['testing']}", "eko")), ("As Budi, who doesn't", pintu(f"/workspaces/{P['webshop']}", "budi"))]),
+        ("Waits for the manager of the workspace", [("As Eko, who can approve it", request("manager", "eko")), ("As Budi, who asked", request("manager", "budi"))]),
+        ("A manager said yes, now an admin", [("As Hadi", request("manager2", "hadi"))]),
+        ("50 pictures to choose from: click your name, then Profile", [("As Eko", pintu("/profile", "eko"))]),
+        ("The address in the lines that install an agent, to change for a private network", [("As Anna", pintu("/agents/new"))]),
+    ]),
+    ("Kubernetes, a small real one without a machine, so its pods wait", [
+        ("What it looks like", [("To try things", resource("shop-dev")), ("Production", resource("shop-prod"))]),
+        ("Use it, on the command line below", [("target/debug/pintu connect shop-dev --level edit -- kubectl get deployments,pods", "")]),
+        ("The steps to guard your own", [("Guard Kubernetes", pintu("/agents/guard/kubernetes"))]),
+    ]),
     ("Connect a GUI, like DBeaver or Compass", [
         ("Without a terminal: Connect on shop-db, then Make an account now. It is a MariaDB", [("As Budi", pintu("/", "budi"))]),
         ("Through pintu: sign in on the command line below, open the database, and paste what it shows", [("target/debug/pintu connect catalog", ""), ("target/debug/pintu connect orders-db", "")]),
         ("Files, like with Cyberduck: Connect on photos, then Make a key now. It is a real Silo, which carries on MinIO", [("As Budi", pintu("/", "budi"))]),
+        ("The search on top, or ⌘K: type a name, and press Enter to connect or to ask", [("As Budi", pintu("/", "budi"))]),
         ("Who uses what right now. End it there, and the GUI is thrown out", [("As Anna", pintu("/access"))]),
     ]),
     ("Requests", [
         ("Waits for the first of two levels", [("As Budi, who asked", request("level1", "budi")), ("Codes in Cici's mail", mail("cici")), ("As Anna", request("level1"))]),
-        ("Waits for you: approve or reject", [("As Anna", pintu("/requests#todo")), ("As Cici", pintu("/requests#todo", "cici"))]),
-        ("What you asked for yourself", [("As Budi", pintu("/requests#mine", "budi"))]),
+        ("Waits for you: approve or reject", [("As Anna", pintu("/requests#todo")), ("As Cici", pintu("/#requests", "cici"))]),
+        ("What you asked for yourself", [("As Budi", pintu("/#requests", "budi"))]),
         ("Level 1 said yes, now an admin", [("As Anna", request("level2"))]),
         ('"And": one of two said yes', [("As Anna", request("half")), ("As Budi", request("half", "budi"))]),
         ("For files", [("As Gita, who asked", request("files", "gita")), ("As Dewi", request("files", "dewi"))]),
@@ -82,17 +98,22 @@ SECTIONS = [
     ]),
     ("Access", [
         ("In use now, and two accounts that could not be removed", [("Access", pintu("/access"))]),
-        ("Who has access: given, asked for, from a project, with and without an end, never used", [("Access", pintu("/access#has"))]),
+        ("Who has access: given, asked for, from a workspace, with and without an end, never used", [("Access", pintu("/access#has"))]),
         ("What was over: expired, taken away, given back", [("Access", pintu("/access#earlier"))]),
         ("What a member has, with one that ends soon", [("As Budi", pintu("/", "budi"))]),
     ]),
-    ("Rules, projects and people", [
+    ("Rules, workspaces and people", [
         ("Every rule: nobody, one, or, and, two, three and five levels", [("Approval rules", pintu("/rules"))]),
-        ("Projects: with everything, for a team, and empty", [("Webshop", pintu(f"/projects/{P['webshop']}")), ("Billing", pintu(f"/projects/{P['billing']}")), ("Empty", pintu(f"/projects/{P['empty']}")), ("All", pintu("/projects"))]),
+        ("Workspaces: with everything, for a team, and empty", [("Webshop", pintu(f"/workspaces/{P['webshop']}")), ("Webshop testing", pintu(f"/workspaces/{P['testing']}")), ("Billing", pintu(f"/workspaces/{P['billing']}")), ("Empty", pintu(f"/workspaces/{P['empty']}")), ("All", pintu("/workspaces"))]),
         ("Each role, someone without an authenticator app, and invitations", [("Team", pintu("/team")), ("The teams", pintu("/team#teams"))]),
         ("A person: a lot, a little, nothing", [("Budi", pintu(f"/team/{U['budi']}")), ("Gita", pintu(f"/team/{U['gita']}")), ("Indah", pintu(f"/team/{U['indah']}"))]),
         ("Agents: works, switched off, never started", [("Agents", pintu("/agents"))]),
         ("The steps to guard each provider", [("Guard something", pintu("/agents/guard"))]),
+    ]),
+    ("MCP, for AI assistants", [
+        ("Personal tokens, and how to connect Claude Code, Cursor, VS Code, Codex or Gemini CLI", [("As Budi", pintu("/mcp", "budi")), ("As Eko, only to look", pintu("/mcp", "eko")), ("As Anna, sees everyone", pintu("/mcp"))]),
+        ("A request that came from an assistant", [("As Cici, who can approve it", request("assistant", "cici")), ("As Budi", request("assistant", "budi"))]),
+        ("The tokens of someone else, and turning all of it off", [("Budi", pintu(f"/team/{U['budi']}")), ("Settings", pintu("/settings"))]),
     ]),
     ("Recordings of web-1", [
         ("In a terminal: every command and what came back. The password that Budi typed isn't there", [("As Anna", recording("terminal")), ("As Budi, whose own it is", recording("terminal", "budi"))]),
@@ -155,6 +176,7 @@ target/debug/pintu login http://budi.localhost:3910 --insecure   # as Budi. Only
 target/debug/pintu list
 target/debug/pintu connect catalog                    # MongoDB, for Compass or mongosh
 target/debug/pintu connect orders-db                  # PostgreSQL, for DBeaver or psql
+target/debug/pintu connect shop-dev --level edit -- kubectl get pods   # Kubernetes, if you have kubectl
 target/debug/pintu ssh deploy@web-1                   # recorded: see it under Recordings afterwards
 target/debug/pintu logs shop-logs -f
 target/debug/pintu request sessions read --for 1h</pre>

@@ -5,8 +5,8 @@ and `write` hard. Where you choose none, the default rule counts.
 
 ## Levels, "or" and "and"
 
-A rule has up to five levels. The second is only asked once the first is done. In each level you name people, teams or
-the admins, and choose:
+A rule has up to five levels. The second is only asked once the first is done. In each level you name people, teams, the
+admins or the workspace managers, and choose:
 
 - **One is enough** ("or"): Cici or Dewi
 - **All of them** ("and"): Cici and Dewi. From a team, one person is enough
@@ -16,6 +16,10 @@ An example for production data: *anyone from Database owners*, then *an admin*.
 **Approval rules** shows each rule as a picture: "or" as ways next to each other, "and" as one way past everyone. The page of a
 request has the same picture, with who already said yes.
 
+**Workspace managers** are the ones who [look after a workspace](workspaces.md#who-looks-after-it) that the thing is in. One rule can so
+count for everything, and each workspace still decides for itself. If something is in two workspaces, a manager of either can say yes.
+Name them only for things that are in a workspace: elsewhere there is nobody to ask, and pintu says so.
+
 - Nobody approves their own request, and nobody counts twice.
 - One "no" ends the request.
 - If nobody could ever approve, pintu says so right away.
@@ -24,7 +28,7 @@ request has the same picture, with who already said yes.
 
 ## Before someone asks
 
-**Ask for access** shows who will decide about it. Point at the faces to see everyone who can say yes, with their email address, so
+**Request access** shows who will decide about it. Point at the faces to see everyone who can say yes, with their email address, so
 people know whom to talk to. This is also shown to members, but only for what they may ask for.
 
 The reason is optional. pintu suggests a few that fit, like "Run a migration" for `schema`. Whoever decides reads it, so it helps to say why.
@@ -59,9 +63,20 @@ Budi can enter the code on the page of the request, with `pintu code 42 48217730
 
 ## Without asking
 
-Admins can give access directly, for a time or without an end, under **Access**. They can't give it to themselves.
+Admins can give access without a request, for a time or without an end, and managers can do it for people in their workspace. That counts as
+their yes. If the rule wants more than that, the others are asked, and it becomes a request like any other. Only admins can give more time than the rule
+allows. Nobody can give access to themselves.
 Access without an end is only a standing yes: every use still makes an account that disappears.
 
 ## Ending it early
 
-Whoever has access can give it back. Admins can take it away under **Access**. Open connections end at once.
+Whoever has access can give it back. Admins can take it away, and managers in their workspace. Open connections end at once.
+
+## Two looks
+
+Asking, approving and giving access is what everyone does, so it has a page of its own: the **team view**, simple and the same for everybody.
+Members only have this one.
+
+Admins and auditors also have the **admin panel**, with the menu at the side. That is for setting pintu up and looking back: agents, resources,
+rules, people, the audit log. You can't give access in there. **Give access** leads over to the team view, and says so. The two
+have a switch at the bottom of the menu and at the top of the page, so it is always clear which one you are in.

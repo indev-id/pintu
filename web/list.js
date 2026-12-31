@@ -30,7 +30,7 @@ function listen(root, id, at, ms, tell) {
   on(root, 'click', `#${id} [data-clear]`, () => { at.clear(); said(); $(`#${id} .tools [type=search]`, root)?.focus(); });
 }
 const select = (name, label, options, now) => html`<select name="${name}" class="${now ? 'set' : ''}" aria-label="${label}"><option value="">${label}</option>${options.map(([k, l, note, look]) => choice(k, l, { ...look, note, on: String(k) === now }))}</select>`;
-const bar = (id, at, search, picks, total) => html`<div class="mbar filters"><div class="tools" data-kept><label class="searchbox">${ic('search')}<input type="search" value="${at.v.q}" placeholder="${search}" aria-label="${search}" autocomplete="off" spellcheck="false"></label>${picks}
+const bar = (id, at, search, picks, total, lead = '') => html`<div class="mbar filters ${lead ? 'led' : ''}">${lead}<div class="tools" data-kept>${search ? html`<label class="searchbox">${ic('search')}<input type="search" value="${at.v.q}" placeholder="${search}" aria-label="${search}" autocomplete="off" spellcheck="false"></label>` : ''}${picks}
   <button type="button" class="btn ghost clear" data-clear data-part="clear-${id}" ${raw(at.any() ? '' : 'hidden')}>${ic('x')}Clear</button></div>${total ? html`<span class="total" data-part="total-${id}" role="status">${total}</span>` : ''}</div>`;
 const nothing = (text) => empty('search', 'Nothing fits', text, html`<button type="button" class="btn" data-clear>Clear the filters</button>`);
 const showMore = (label, attr) => html`<div class="more-row"><span></span><button type="button" class="btn" ${raw(attr)}>${label}</button><span></span></div>`;
@@ -44,7 +44,9 @@ const FIRST = 200;
  *   filters  [{ name, label, options: list => [[value, label, note?, { pic, sub }?]], test: (x, value) => bool }]
  *   key      goes before the names in the address, for a page with more than one list
  *   none     what to show when there is nothing at all
- * Gives back (list, draw) => the list with its search on top.
+ *   search   what the search box says. Without it there is no box
+ * Gives back (list, draw) => the list with its search on top. `lead` are tabs that share the line with the filters, and
+ * `blank` takes the place of `none`.
  */
 export function finder(root, { key = '', word, search, text, filters = [], none = '' }) {
   const id = `find-${++count}`, at = chosen(key, ['q', ...filters.map((f) => f.name)]), { v } = at;
@@ -62,12 +64,12 @@ export function finder(root, { key = '', word, search, text, filters = [], none 
     if (v[f.name] && !options.some(([k]) => String(k) === v[f.name])) v[f.name] = '';
     return select(f.name, f.label, options, v[f.name]);
   };
-  return (list, draw) => {
-    if (!list.length) return html`<div id="${id}">${none}</div>`;
+  return (list, draw, { lead = '', blank = none } = {}) => {
+    if (!list.length) return lead ? html`<div id="${id}" class="finder">${bar(id, at, search, [], '', lead)}<div class="flat">${blank}</div></div>` : html`<div id="${id}">${blank}</div>`;
     const picks = filters.map((f) => pick(f, list)), hits = fits(list), n = hits.length;
     const total = at.any() ? `${n} of ${list.length}` : `${n} ${word[n === 1 ? 0 : 1]}`;
-    return html`<div id="${id}" class="finder">${bar(id, at, search, picks, total)}<div class="flat" data-part="rows-${id}">
-      ${n ? draw(hits.slice(0, most)) : nothing('Try another word, or take a filter away.')}${n > most ? showMore(`Show more of ${n}`, 'data-rest') : ''}</div></div>`;
+    return html`<div id="${id}" class="finder">${bar(id, at, search, picks, lead ? '' : total, lead)}<div class="flat" data-part="rows-${id}">
+      ${n ? draw(hits.slice(0, most)) : nothing(search ? 'Try another word, or take a filter away.' : 'Take a filter away.')}${n > most ? showMore(`Show more of ${n}`, 'data-rest') : ''}</div></div>`;
   };
 }
 

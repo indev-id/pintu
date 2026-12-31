@@ -1,0 +1,60 @@
+# The shop, once to try things and once for customers. This cluster has no machine, so its pods wait for one forever.
+apiVersion: v1
+kind: Namespace
+metadata: { name: shop-dev }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: pintu-agent, namespace: shop-dev }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: pintu-agent }
+subjects: [{ kind: ServiceAccount, name: pintu-agent, namespace: pintu }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: shop-dev }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec: { containers: [{ name: web, image: "shop:2.4-beta" }] }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: shop, namespace: shop-dev }
+data: { currency: IDR, checkout: "new" }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: payments, namespace: shop-dev }
+stringData: { key: only-a-demo }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: shop-prod }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: pintu-agent, namespace: shop-prod }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: pintu-agent }
+subjects: [{ kind: ServiceAccount, name: pintu-agent, namespace: pintu }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web, namespace: shop-prod }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: web } }
+  template:
+    metadata: { labels: { app: web } }
+    spec: { containers: [{ name: web, image: "shop:2.3" }] }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: shop, namespace: shop-prod }
+data: { currency: IDR, checkout: "classic" }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: payments, namespace: shop-prod }
+stringData: { key: only-a-demo }

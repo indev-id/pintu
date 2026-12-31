@@ -1,18 +1,60 @@
 // pintu: what every page shares: who is here, words and pictures for things, and the parts that a page is made of.
-import { html, raw, on, api, del, dur, avatar, ic, cap, hue, confirmDialog, toast } from './lib.js';
+import { html, raw, $, on, api, del, dur, avatar, ic, cap, hue, store, confirmDialog, toast } from './lib.js';
+import { knowFaces } from './faces.js';
 import { changed, repaint } from './live.js';
 
 // ------------------------------------------------------------------ who is here
 export const S = { me: null };
 export const user = () => S.me?.user;
-export const isAdmin = () => user()?.role === 'admin';
-/** Admins and auditors. Members only see what is theirs. */
-export const seesAll = () => ['admin', 'auditor'].includes(user()?.role);
-export async function whoAmI() { S.me = await api('/me'); }
+/** Admins and auditors. Only they have an admin panel. */
+export const overseer = () => ['admin', 'auditor'].includes(user()?.role);
+/**
+ * There are two looks. The team view is for asking, giving, deciding and connecting, and everyone has it. The admin panel
+ * is for setting up and looking after things: nobody gets access from there, so nobody gives it by mistake. This tab keeps
+ * the one it has, also when another tab changes.
+ */
+let look = store.get('pintu-look') === 'team' ? 'team' : 'panel';
+/** Is this the admin panel? Then it shows what everyone has and does. */
+export const seesAll = () => overseer() && look === 'panel';
+/** An admin in the admin panel, who can change things there. */
+export const isAdmin = () => seesAll() && user().role === 'admin';
+/** Admins give access, and managers do in their workspaces. Only in the team view. */
+export const mayGive = () => !seesAll() && (user()?.role === 'admin' || !!S.me?.manages);
+const manages = (w) => S.me.spaces.some((x) => x.id === w.id && x.manage);
+/** The same for one thing. */
+export const mayGiveThis = (r) => mayGive() && !r.gone && (user().role === 'admin' || r.workspaces.some(manages));
+/** Change the look, and go to a page there. */
+export function showLook(to, path = '/') { look = to === 'team' ? 'team' : 'panel'; store.set('pintu-look', look); go(path); }
+on(document, 'click', '[data-look]', (_, b) => showLook(b.dataset.look, b.dataset.to));
+/** Keep what the server says about who is here. */
+export function know(me) { S.me = me; knowFaces(me.faces); }
+export async function whoAmI() { know(await api('/me')); }
 /** Go to another page here. The router in app.js listens. */
 export const go = (path) => dispatchEvent(new CustomEvent('pintu:go', { detail: path }));
 /** Make the whole page again, after something about the person or this pintu changed. */
 export async function startOver() { await whoAmI(); dispatchEvent(new Event('pintu:again')); }
+
+// ------------------------------------------------------------------ one workspace at a time
+const spaceKey = () => `pintu-space-${user().id}`;
+let at = null, of = 0;
+/** The workspace that the team view shows now, or nothing for all of them. */
+export const space = () => {
+  if (seesAll() || !user()) return null;
+  if (of !== user().id) { of = user().id; at = +store.get(spaceKey()) || 0; }
+  return S.me.spaces?.find((w) => w.id === at) || null;
+};
+/** Show only this one from now on, on the start page. With 0, all of them. */
+/** What `p` brings, or nothing when someone left the page in the meantime. A popup for the old page would only confuse. */
+export async function staying(p) {
+  const at = location.pathname, got = await p;
+  return location.pathname === at ? got : null;
+}
+export function showSpace(id) {
+  at = id; of = user().id; store.set(spaceKey(), id);
+  if (location.pathname !== '/') return go('/');
+  repaint($('#view')); scrollTo(0, 0);
+}
+export const inSpace = (r) => { const w = space(); return !w || r.workspaces.some((x) => x.id === w.id); };
 
 // ------------------------------------------------------------------ words
 export const plural = (n, w, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
@@ -38,16 +80,29 @@ export const command = (r, level) => {
   return `pintu connect ${r.name}${level && r.kind !== 'tcp' ? ` --level ${level}` : ''}`;
 };
 
+// ------------------------------------------------------------------ where this pintu is
+/** Only this computer itself gets there. */
+export const isLocal = (url) => /^https?:\/\/(localhost|127\.[\d.]+|\[::1\])(:|\/|$)/.test(url);
+/** pintu has to be told that http is fine, except on the computer itself. */
+export const plainHttp = (url) => url.startsWith('http://') && !isLocal(url);
+/**
+ * Commands for the computer in front of someone. They use the address in the browser, because that one works from there.
+ * The one in the settings may be a name that only the office knows, or nothing but localhost.
+ */
+export const loginCommand = () => `pintu login ${location.origin}${plainHttp(location.origin) ? ' --insecure' : ''}`;
+export const installCommand = () => `curl -fsSL ${location.origin}/install.sh | ${location.origin === S.me.base_url ? '' : `PINTU_URL=${location.origin} `}sh`;
+
 // ------------------------------------------------------------------ pictures
 /** What pintu can guard: [name, icon, color]. */
 const KINDS = {
   ssh: ['Linux server', 'terminal', 4], postgres: ['PostgreSQL', 'database', 0], mysql: ['MySQL', 'database', 6], mongodb: ['MongoDB', 'database', 5],
-  redis: ['Redis', 'zap', 3], logs: ['Logs', 'file', 1], s3: ['Amazon S3', 'folder', 5], tcp: ['Port', 'link', 7],
+  redis: ['Redis', 'zap', 3], kubernetes: ['Kubernetes', 'server', 0], logs: ['Logs', 'file', 1], s3: ['Amazon S3', 'folder', 5], tcp: ['Port', 'link', 7],
 };
 /** What has a logo in /static/logos. */
 const BRANDS = {
   ssh: 'Linux', postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', redis: 'Redis', valkey: 'Valkey',
-  s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces', minio: 'MinIO', silo: 'Silo',
+  kubernetes: 'Kubernetes', s3: 'Amazon S3', r2: 'Cloudflare R2', b2: 'Backblaze B2', spaces: 'DigitalOcean Spaces', minio: 'MinIO', silo: 'Silo',
+  claude: 'Claude Code', cursor: 'Cursor', vscode: 'VS Code', codex: 'Codex', gemini: 'Gemini CLI', mcp: 'Model Context Protocol',
   slack: 'Slack', apple: 'macOS', windows: 'Windows',
 };
 export const brand = (name, cls = '') => html`<span class="klogo ${cls}" title="${BRANDS[name]}"><img src="/static/logos/${name}.svg" alt=""></span>`;
@@ -58,8 +113,11 @@ export const kindIcon = (r) => {
 };
 /** Goes with everything that a session there is recorded. */
 export const recordedTag = (r) => (r.recorded ? html`<span class="tag h6" title="What people do there is recorded">${ic('terminal')}Recorded</span>` : '');
-/** A project or a team: its first letter, always in the same color. */
+/** A workspace or a team: its first letter, always in the same color. */
 export const letterPic = (x) => html`<span class="pic h${hue(x.name)}" title="${x.name}">${x.name.slice(0, 1).toUpperCase()}</span>`;
+/** What a workspace is for. Production is red, so nobody takes it for a place to try things. */
+export const STAGES = { dev: ['Development', 'h5'], test: ['Testing', 'h0'], staging: ['Staging', 'h6'], prod: ['Production', 'h3'] };
+export const stageTag = (w) => (STAGES[w.stage] ? html`<span class="tag stage ${STAGES[w.stage][1]}">${STAGES[w.stage][0]}</span>` : '');
 /** A picture made of an icon, for what has neither a face nor a logo. */
 export const iconPic = (icon, h = 'gray') => html`<span class="pic ${h}">${ic(icon)}</span>`;
 /** What is asked for, and who asks: the logo with the person on its corner. */
@@ -77,18 +135,20 @@ export const chip = (s) => html`<span class="chip ${TONE[s] || ''}">${cap(s)}</s
 
 // ------------------------------------------------------------------ the parts of a page
 export const SECTIONS = [
-  ['/resources', 'database', 'Resources', 0], ['/projects', 'folder', 'Projects', 6], ['/requests', 'inbox', 'Requests', 2], ['/metrics', 'chart', 'Metrics', 3],
+  ['/resources', 'database', 'Resources', 0], ['/workspaces', 'folder', 'Workspaces', 6], ['/requests', 'inbox', 'Requests', 2], ['/metrics', 'chart', 'Metrics', 3],
   ['/access', 'key', 'Access', 5], ['/recordings', 'terminal', 'Recordings', 6], ['/audit', 'list', 'Audit log', 1], ['/rules', 'shield', 'Approval rules', 7], ['/agents', 'server', 'Agents', 4],
-  ['/team', 'users', 'Team', 2], ['/settings', 'settings', 'Settings', 0], ['/profile', 'user', 'Profile', 0], ['/cli', 'terminal', 'Command line', 0],
+  ['/team', 'users', 'Team', 2], ['/settings', 'settings', 'Settings', 0], ['/profile', 'user', 'Profile', 0], ['/cli', 'terminal', 'Command line', 0], ['/mcp', 'bot', 'MCP', 5],
   ['/', 'dashboard', 'Home', 0],
 ];
 export const section = () => SECTIONS.find(([p]) => location.pathname.startsWith(p));
 /** A whole page: the bar on top with where you are and what you can do, and then `inner`. */
 export const page = (inner, trail = [], actions = '') => {
   const [href, icon, label, h] = section();
-  const at = trail.length ? html`<a href="${href}">${label}</a>${trail.map((t) => html`<i>/</i><span aria-current="page">${t}</span>`)}` : html`<span aria-current="page">${label}</span>`;
+  // Members have no menu, and everything starts at their home. Requests are a tab of it.
+  const up = seesAll() ? (trail.length ? [[href, label]] : []) : href === '/' ? [] : [['/', 'Home'], ...(trail.length && href !== '/resources' ? [[href, label]] : [])];
+  const at = html`${up.map(([to, name]) => html`<a href="${to}">${name}</a><i>/</i>`)}<span aria-current="page">${trail.length ? trail[0] : label}</span>`;
   return html`<div class="page"><div class="bar"><button type="button" class="icon-btn" data-menu aria-label="Menu">${ic('menu')}</button>
-    ${trail.length ? html`<a class="icon-btn to-parent" href="${href}" aria-label="Back">${ic('back')}</a>` : ''}<span class="bi h${h}">${ic(icon)}</span>
+    ${up.length ? html`<a class="icon-btn to-parent" href="${up.at(-1)[0]}" aria-label="Back">${ic('back')}</a>` : ''}<span class="bi h${h}">${ic(icon)}</span>
     <nav class="trail" aria-label="Where you are">${at}</nav>${actions ? html`<div class="actions">${actions}</div>` : ''}</div>${inner}</div>`;
 };
 export const head = (title, sub = '') => html`<header class="ph"><h1>${title}</h1>${sub ? html`<p>${sub}</p>` : ''}</header>`;
@@ -110,7 +170,9 @@ export function tabs(root, names) {
   });
   return {
     at: () => at,
-    draw: (list) => html`<div class="tabs" role="tablist">${list.map(([k, label, n]) => html`<button type="button" role="tab" aria-selected="${at === k}" class="${at === k ? 'on' : ''}" data-tab="${k}">${label}<small>${n || ''}</small></button>`)}</div>`,
+    /** Open one that the address didn't ask for. */
+    first: (k) => { if (!keys.some((x) => names[x] === asked)) at = k; },
+    draw: (list) => html`<div class="tabs" role="tablist">${list.map(([k, label, n, cls = '']) => html`<button type="button" role="tab" aria-selected="${at === k}" class="${at === k ? 'on' : ''}" data-tab="${k}">${label}<small class="${cls}">${n || ''}</small></button>`)}</div>`,
   };
 }
 /** A button that only admins get. */

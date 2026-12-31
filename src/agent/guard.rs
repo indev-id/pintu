@@ -1,7 +1,7 @@
 //! Makes accounts and takes them away again, for every kind of resource.
 
 use super::config::Guarded;
-use super::{mongo, mysql, postgres, redis, s3, ssh};
+use super::{k8s, mongo, mysql, postgres, redis, s3, ssh};
 use anyhow::{Context, Result};
 use pintu_core::proto::{Credentials, Kind, Start};
 use std::time::Duration;
@@ -36,6 +36,21 @@ async fn turn(r: &Guarded) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
     Ok(Some(one.lock_owned().await))
 }
 
+/// There already is an account with this name, from someone else. It is not ours to remove.
+#[derive(Debug)]
+pub struct Taken(pub String);
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "there already is an account called {}. If two pintu servers share this place, give one of the agents another prefix", self.0)
+    }
+}
+impl std::error::Error for Taken {}
+
+/// Did it fail only because the answer took too long? Then it can still happen later.
+pub fn is_late(e: &anyhow::Error) -> bool {
+    e.chain().any(|x| x.is::<tokio::time::error::Elapsed>() || x.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout))
+}
+
 pub async fn create(r: &Guarded, s: &Start, account: &str, key: &str, state: &std::path::Path) -> Result<Credentials> {
     let _turn = tokio::time::timeout(Duration::from_secs(8), turn(r)).await.context("the database is busy with others")??;
     let password = pintu_core::random_password();
@@ -47,6 +62,7 @@ pub async fn create(r: &Guarded, s: &Start, account: &str, key: &str, state: &st
             Kind::Mongodb => mongo::create(r, s, account, &password).await?,
             Kind::Redis => redis::create(r, s, account, &password).await?,
             Kind::S3 => s3::create(r, s, account, key, &mut c).await?,
+            Kind::Kubernetes => k8s::create(r, s, account, &mut c).await?,
             Kind::Ssh => {
                 if r.record {
                     // The agent stands in between and signs in by itself. Nobody gets something that sshd would accept too.
@@ -82,6 +98,7 @@ pub async fn remove(r: &Guarded, account: &str, key: &str, access: i64) -> Resul
             Kind::Mongodb => mongo::remove(r, account).await,
             Kind::Redis => redis::remove(r, account).await,
             Kind::S3 => s3::remove(r, account, key).await,
+            Kind::Kubernetes => k8s::remove(r, account).await,
             // These have no account. Closing the connections is all there is to do.
             Kind::Ssh | Kind::Logs | Kind::Tcp => Ok(()),
         }
@@ -99,6 +116,7 @@ pub async fn check(r: &Guarded) -> Result<String> {
             Kind::Mongodb => mongo::check(r).await,
             Kind::Redis => redis::check(r).await,
             Kind::S3 => s3::check(r).await,
+            Kind::Kubernetes => k8s::check(r).await,
             Kind::Logs => {
                 let n = super::logs::files(r).await.len();
                 anyhow::ensure!(n > 0, "no file fits {}, or this user may not read them", r.files.join(", "));

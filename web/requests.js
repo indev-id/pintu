@@ -1,21 +1,22 @@
 // pintu: asking for access, and saying yes or no to it.
-import { html, raw, $, on, api, post, toast, ago, dt, avatar, dayGroups, ic, field, opt, cap, codeInput, wrongCode, nextCode, busy } from './lib.js';
+import { html, raw, $, on, api, post, toast, ago, dt, avatar, ic, field, opt, codeInput, wrongCode, nextCode, busy } from './lib.js';
 import { dialog } from './ui.js';
 import { live, changed } from './live.js';
-import { finder, serverList } from './list.js';
+import { serverList } from './list.js';
 import {
-  user, seesAll, go, minutes, firstName, page, head, empty, note, chip, brand, kindIcon, kindName, stackIcon, who,
+  user, overseer, seesAll, staying, go, minutes, firstName, page, head, empty, note, chip, brand, kindIcon, stackIcon, who,
 } from './common.js';
-import { each, levelTiles, timePills, askedTime, endOf, askIdeas, byUser, byResource, resourceOptions, projectOptions, userOptions } from './pick.js';
+import { levelTiles, timePills, askedTime, endOf, askIdeas, resourceOptions, workspaceOptions, userOptions } from './pick.js';
 import { way, asPerson, asResource, chain, workflow, wfEnd } from './flow.js';
 
 // ------------------------------------------------------------------ asking
 /** Everything about asking in one place: what, how long, why, and who will decide about it. */
 export async function askFor(r, wanted) {
-  const deciders = await api(`/resources/${r.id}/deciders`);
+  const deciders = await staying(api(`/resources/${r.id}/deciders`));
+  if (!deciders) return;
   let level = r.levels.find((l) => l.name === wanted) || r.levels[0], time = '';
   const m = dialog({
-    title: `Ask for ${r.name}`, cls: 'asking', act: 'Ask for access', foot: html`<small data-then></small>`, banner: raw('<div data-way></div>'),
+    title: `Request access to ${r.name}`, cls: 'asking', act: 'Request access', foot: html`<small data-then></small>`, banner: raw('<div data-way></div>'),
     body: html`<div class="field" ${raw(r.levels.length > 1 ? '' : 'hidden')}><span class="lbl">${r.kind === 'ssh' ? 'Sign in as' : 'What do you need?'}</span>${levelTiles(r, level.name)}</div>
       <div class="field"><span class="lbl">For how long?</span><div data-time></div><span class="hint" data-until></span></div>
       ${r.recorded ? note('terminal', html`<b>What you do there is recorded.</b> Admins and auditors can look at it afterwards. Passwords that you type in a terminal are not kept.`) : ''}
@@ -23,7 +24,7 @@ export async function askFor(r, wanted) {
       <div class="field"><label class="lbl" for="why">${opt('Why do you need it?')}</label><textarea id="why" name="reason" maxlength="500" rows="2" placeholder="Whoever decides reads this. A ticket number helps."></textarea><div data-ideas></div></div>`,
     send: async (d) => {
       const q = await post('/requests', { resource: r.id, level: d.level, reason: d.reason, ...askedTime(d.time) });
-      return () => { if (q.status === 'approved') { go('/'); toast('You have access'); } else go(`/requests/${q.id}`); };
+      return () => { if (q.status === 'approved') { go('/#access'); toast('You have access'); } else go(`/requests/${q.id}`); };
     },
   });
   const put = (key, x) => { $(`[data-${key}]`, m.el).innerHTML = String(x); };
@@ -41,7 +42,7 @@ export async function askFor(r, wanted) {
     if (level.auto) put('who', note('zap', html`<b>Nobody has to say yes.</b> You get it right away, and it is written down.`, 'good'));
     else put('who', html`${chain(d.steps)}${d.possible ? '' : note('alert', html`<b>Nobody can approve this for you.</b> The rule needs people who aren't there, or only you. Ask an admin to change it.`)}`);
     put('then', level.auto ? '' : d.codes ? 'They get a code that they can pass on to you.' : 'They hear about it right away.');
-    b.textContent = level.auto ? 'Get access' : 'Ask for access'; b.disabled = !d.possible;
+    b.textContent = level.auto ? 'Get access' : 'Request access'; b.disabled = !d.possible;
   };
   paint();
   on(m.el, 'change', '[name=level]', (_, i) => { level = r.levels.find((l) => l.name === i.value); paint(); });
@@ -68,7 +69,7 @@ export function decide(r, yes) {
   dialog({
     cls: 'dec', act: yes ? 'Approve' : 'Reject', danger: !yes,
     banner: way(asPerson(r.user), asResource(r.resource), { state: yes ? 'ok' : 'no', text: `${r.level}, ${time}` }),
-    body: html`<div class="dec-t"><h3>${yes ? 'Approve this request?' : 'Reject this request?'}</h3><p>Request ${r.id}, asked ${ago(r.created_at)}. ${yes ? afterYes(r) : 'One no closes it. They can ask again.'}</p></div>
+    body: html`<div class="dec-t"><h3>${yes ? 'Approve this request?' : 'Reject this request?'}</h3><p>Request ${r.id}, asked ${ago(r.created_at)}${r.asked_by ? ` by ${r.asked_by.name}` : ''}. ${yes ? afterYes(r) : 'One no closes it. They can ask again.'}</p></div>
       ${r.minutes == null ? note('alert', html`<b>This access has no end.</b> It stays until someone takes it away.`) : ''}
       <div class="why">${r.reason ? html`<span class="lbl">Why</span><p>${r.reason}</p>` : html`<p class="faint">${firstName(r.user)} gave no reason.</p>`}</div>
       ${yes ? prove(r) : field(opt('Tell them why'), html`<textarea name="note" maxlength="500" rows="3" placeholder="For example: use the copy for reports instead" autofocus></textarea>`)}`,
@@ -86,67 +87,37 @@ on(document, 'click', '[data-approve], [data-reject]', (_, b) => busy(b, async (
 }));
 
 const saidBy = (r) => html`<span class="faces" title="${r.decisions.map((d) => `${d.user.name} said ${d.decision}`).join(', ')}">${r.decisions.map((d) => avatar(d.user.name, d.user.id, 'xs'))}</span>`;
-export const requestRow = (r) => html`<div class="irow res rq">${stackIcon(r)}<div><h3><a class="cover" href="/requests/${r.id}">${r.mine ? 'You' : r.user.name} asked for <b>${r.level}</b> on <b>${r.resource.name}</b></a></h3>
+export const requestRow = (r) => html`<div class="irow res rq">${stackIcon(r)}<div><h3><a class="cover" href="/requests/${r.id}">${r.asked_by ? html`${r.asked_by.id === user().id ? 'You' : r.asked_by.name} asked for <b>${r.level}</b> on <b>${r.resource.name}</b> for ${r.mine ? 'you' : r.user.name}` : html`${r.mine ? 'You' : r.user.name} asked for <b>${r.level}</b> on <b>${r.resource.name}</b>`}</a></h3>
     <div class="meta"><span>${minutes(r.minutes)}</span>${r.reason ? html`<span class="cut">${r.reason}</span>` : ''}${r.decisions.length ? saidBy(r) : ''}</div></div>
-  <div class="right"><span class="faint">${ago(r.created_at)}</span>${r.can_approve ? '' : chip(r.status)}
-    ${r.can_deny ? html`<button type="button" class="btn sm" data-reject="${r.id}">Reject</button>` : ''}${r.can_approve ? html`<button type="button" class="btn sm primary" data-approve="${r.id}">${ic('check')}Approve</button>` : ''}</div></div>`;
+  <div class="right"><span class="faint">${ago(r.created_at)}</span>${r.can_approve && !seesAll() ? '' : chip(r.status)}
+    ${seesAll() ? (r.can_deny ? html`<button type="button" class="btn sm" data-look="team" data-to="/requests/${r.id}">Decide</button>` : '') : r.can_deny ? html`<button type="button" class="btn sm" data-reject="${r.id}">Reject</button>` : ''}${r.can_approve && !seesAll() ? html`<button type="button" class="btn sm primary" data-approve="${r.id}">${ic('check')}Approve</button>` : ''}</div></div>`;
 export const requestList = (list) => html`<div class="ilist">${list.map(requestRow)}</div>`;
 
 // ------------------------------------------------------------------ all of them
-let known = {};
-/** Kept, so the numbers don't come and go when someone moves between these pages. */
-const requestTabs = (at, counts = known) => {
-  known = counts;
-  const list = [['todo', 'For you', '/requests#todo'], ['mine', 'Yours', '/requests#mine'], ['history', seesAll() ? 'History' : 'Earlier', '/requests/history']];
-  return html`<nav class="tabs" aria-label="Requests">${list.map(([k, label, href]) => html`<a href="${href}" ${raw(at === k ? 'class="on" aria-current="page"' : '')}>${label}<small class="${k === 'todo' && counts.todo ? 'pending' : ''}">${counts[k] || ''}</small></a>`)}</nav>`;
-};
-const heading = () => head('Requests', 'Who asked for what, and who decided.');
-const everything = (r) => `${r.user.name} ${r.user.email} ${r.resource.name} ${kindName(r.resource)} ${r.level} ${r.reason} request ${r.id}`;
-
-export async function viewRequests({ root }) {
-  let at = { '#todo': 'todo', '#mine': 'mine' }[location.hash];
-  const load = async () => {
-    const [todo, mine] = await Promise.all([api('/requests?scope=todo'), api('/requests?scope=mine')]);
-    return { todo, mine };
-  };
-  const word = ['request', 'requests'], what = byResource((r) => r.resource);
-  const outcome = { name: 'status', label: 'Any outcome', options: (l) => each(l, (r) => r.status, (r) => cap(r.status)), test: (r, v) => r.status === v };
-  const lists = {
-    todo: finder(root, {
-      key: 'todo-', word, search: 'Search names and reasons', text: everything, filters: [what, byUser((r) => r.user)],
-      none: empty('inbox', 'Nothing waits for you', 'When someone needs your approval, it shows up here.'),
-    }),
-    mine: finder(root, {
-      key: 'mine-', word, search: 'Search what you asked for', text: everything, filters: [what, outcome],
-      none: empty('inbox', 'You have not asked for anything', 'Find something and ask for it.', html`<a class="btn primary" href="${seesAll() ? '/resources' : '/'}">See what there is</a>`),
-    }),
-  };
-  return live(root, load, (d) => {
-    at ??= d.todo.length ? 'todo' : 'mine';
-    const list = lists[at](d[at], (l) => dayGroups(l, (r) => r.created_at, requestRow, 'request'));
-    return page(html`${heading()}${requestTabs(at, { todo: d.todo.length, mine: d.mine.length })}${list}`);
-  }, { every: 60000 });
-}
-
 const OUTCOME = [['approved', 'Approved'], ['denied', 'Denied'], ['pending', 'Waiting'], ['expired', 'Nobody decided'], ['cancelled', 'Taken back']];
 export async function viewHistory({ root }) {
-  const [resources, everyone, projects] = await Promise.all([api('/resources'), seesAll() ? api('/users') : [], api('/projects')]);
+  const [resources, everyone, workspaces] = await Promise.all([api('/resources'), seesAll() ? api('/users') : [], api('/workspaces')]);
   const picks = [{ name: 'status', label: 'Any outcome', options: OUTCOME }, { name: 'resource', label: 'Everything', options: resourceOptions(resources) }];
-  if (projects.length) picks.push({ name: 'project', label: 'Every project', options: projectOptions(projects) });
+  if (workspaces.length) picks.push({ name: 'workspace', label: 'Every workspace', options: workspaceOptions(workspaces) });
   if (seesAll()) picks.push({ name: 'user', label: 'Everyone', options: userOptions(everyone) });
   const list = serverList(root, {
     path: '/requests/history', size: 50, search: 'Search reasons and names', picks, row: requestRow, when: (r) => r.created_at, word: 'request',
     none: empty('inbox', 'No requests yet', 'Everything that someone asks for is kept here.'),
   });
-  return live(root, list.load, (d) => page(html`${heading()}${requestTabs('history')}${list.draw(d)}`, [],
+  const heading = seesAll() ? head('Requests', html`Who asked for what, and who decided. You decide in the <button type="button" class="linkish" data-look="team" data-to="/#requests">team view</button>.`)
+    : head('Earlier requests', overseer() ? 'Everyone\'s, because you look after pintu.' : 'What you asked for, and what you decided about.');
+  return live(root, list.load, (d) => page(html`${heading}${list.draw(d)}`, seesAll() ? [] : ['Earlier'],
     html`<a class="btn" data-part="csv" href="/api/requests/history.csv?${list.query()}" download>${ic('file')}Download CSV</a>`));
 }
 
 // ------------------------------------------------------------------ one of them
 const VIA = { code: 'with a code they passed on', slack: 'from Slack', cli: 'on the command line' };
-const ASKED_VIA = { slack: ' from Slack', cli: ' on the command line' };
+const ASKED_VIA = { slack: ' from Slack', cli: ' on the command line', mcp: ' over MCP' };
 const CLOSED = { denied: 'Closed', expired: 'Nobody decided in time', cancelled: 'Taken back' };
 const name = (r) => (r.mine ? 'You' : r.user.name);
+/** Who asked. That can be someone else than who gets it. */
+const asker = (r) => (!r.asked_by ? name(r) : r.asked_by.id === user().id ? 'You' : r.asked_by.name);
+const forWhom = (r) => (r.asked_by ? ` for ${r.mine ? 'you' : r.user.name}` : '');
 
 /** The way of this request through its levels, as a drawing. */
 const drawing = (r) => {
@@ -159,7 +130,7 @@ const drawing = (r) => {
   };
   return workflow(r.steps.map((s, i) => ({ ...s, state: state(s, i) })), {
     yes: new Set(r.decisions.filter((d) => d.decision === 'yes').map((d) => d.user.id)), end: end(),
-    start: html`${avatar(r.user.name, r.user.id)}<span><b>${r.mine ? 'You' : first} asked</b><small>${r.level}, ${r.minutes == null ? 'no end' : minutes(r.minutes)}</small></span>`,
+    start: html`${avatar((r.asked_by || r.user).name, (r.asked_by || r.user).id)}<span><b>${asker(r)} asked${forWhom(r)}</b><small>${r.level}, ${r.minutes == null ? 'no end' : minutes(r.minutes)}</small></span>`,
   });
 };
 /** Where whoever asked enters the code that an approver told them. */
@@ -174,10 +145,13 @@ const outcome = (r) => {
   if (r.status === 'approved') return html`<li class="resolved"><div class="tl-h"><b>Access was given</b><span>${dt(r.decided_at)}</span></div>${r.mine ? html`<a class="btn sm" href="/">Connect</a>` : ''}</li>`;
   return html`<li><div class="tl-h"><b>${CLOSED[r.status]}</b><span>${dt(r.decided_at || r.expires_at)}</span></div></li>`;
 };
-const story = (r) => html`<ol class="timeline"><li><div class="tl-h"><b>${name(r)} asked</b><span>${dt(r.created_at)}</span></div>${r.reason ? html`<div class="reason">${r.reason}</div>` : html`<div class="faint">Without a reason.</div>`}</li>
+const story = (r) => html`<ol class="timeline"><li><div class="tl-h"><b>${asker(r)} asked${forWhom(r)}</b><span>${dt(r.created_at)}</span></div>${r.reason ? html`<div class="reason">${r.reason}</div>` : html`<div class="faint">Without a reason.</div>`}</li>
   ${r.decisions.map(decision)}${outcome(r)}</ol>`;
 const details = (r) => html`<dl class="dl"><dt>Who</dt><dd>${who(r.user)}</dd><dt>What</dt><dd><a class="row" href="/resources/${r.resource.id}">${kindIcon(r.resource)}${r.resource.name}, ${r.level}</a></dd>
   <dt>For</dt><dd>${minutes(r.minutes)}</dd><dt>Rule</dt><dd>${r.rule}</dd></dl>`;
+
+/** Nobody decides in the admin panel. It says where. */
+const panelNote = (r) => (seesAll() && (r.can_deny || r.can_cancel) ? html`<div class="note look">${ic('swap')}<span>${r.can_deny ? html`<b>This waits for your yes or no.</b> You decide in the team view.` : html`<b>This is your own request.</b> It goes on in the team view.`}</span><button type="button" class="btn sm primary" data-look="team" data-to="/requests/${r.id}">Open it there</button></div>` : '');
 
 export async function viewRequest({ root, params }) {
   const path = `/requests/${params.id}`;
@@ -197,10 +171,10 @@ export async function viewRequest({ root, params }) {
   });
   const buttons = (r) => html`${r.can_deny ? html`<button type="button" class="btn" data-no>${ic('x')}Reject</button>` : ''}${r.can_approve ? html`<button type="button" class="btn primary" data-yes>${ic('check')}Approve</button>` : ''}`;
   const stop = await live(root, () => api(path), (r) => page(html`
-    <header class="ph big">${stackIcon(r)}<div><h1>${r.level} on ${r.resource.name}</h1><p>${name(r)} asked ${ago(r.created_at)}${ASKED_VIA[r.via] || ''}.</p></div><div class="end">${chip(r.status)}</div></header>
-    <div class="wf-x">${drawing(r)}</div>${r.code ? codeForm(r) : ''}
+    <header class="ph big">${stackIcon(r)}<div><h1>${r.level} on ${r.resource.name}</h1><p>${asker(r)} asked${forWhom(r)} ${ago(r.created_at)}${ASKED_VIA[r.via] || ''}.</p></div><div class="end">${chip(r.status)}</div></header>
+    <div class="wf-x">${drawing(r)}</div>${r.code && !seesAll() ? codeForm(r) : ''}${panelNote(r)}
     <div class="cols req"><section><div class="sec-h"><h2>What happened</h2></div>${story(r)}</section>
-      <section><div class="sec-h"><h2>Details</h2></div>${details(r)}${r.mine && r.status === 'pending' ? html`<div class="decide"><button type="button" class="btn ghost" data-back-out>Take back the request</button></div>` : ''}</section></div>`,
-  [`Request ${r.id}`], r.can_approve || r.can_deny ? buttons(r) : ''), { every: 60000 });
+      <section><div class="sec-h"><h2>Details</h2></div>${details(r)}${r.can_cancel && !seesAll() ? html`<div class="decide"><button type="button" class="btn ghost" data-back-out>Take back the request</button></div>` : ''}</section></div>`,
+  [`Request ${r.id}`], !seesAll() && (r.can_approve || (r.can_deny && !r.can_cancel)) ? buttons(r) : ''), { every: 60000 });
   return stop;
 }

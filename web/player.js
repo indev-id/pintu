@@ -1,5 +1,5 @@
 // pintu: reads what happened in a terminal as a history of commands, and can show it again the way it was on the screen.
-import { html, raw, $, on, ic, seg, toggle } from './lib.js';
+import { html, $, on, ic, seg, toggle } from './lib.js';
 
 /** What a recording says about its size is not to be trusted. */
 const size = (cols, rows) => [Math.min(400, Math.max(2, cols | 0)), Math.min(150, Math.max(2, rows | 0))];

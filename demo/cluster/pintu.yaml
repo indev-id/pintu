@@ -1,0 +1,43 @@
+# What the agent may do, the same as the page "Guard Kubernetes" shows it.
+apiVersion: v1
+kind: Namespace
+metadata: { name: pintu }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: pintu-agent, namespace: pintu }
+---
+# Accounts for people, only in this namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: pintu-agent, namespace: pintu }
+rules:
+- { apiGroups: [""], resources: [serviceaccounts], verbs: [create, delete] }
+- { apiGroups: [""], resources: [serviceaccounts/token], verbs: [create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: pintu-agent, namespace: pintu }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: pintu-agent }
+subjects: [{ kind: ServiceAccount, name: pintu-agent, namespace: pintu }]
+---
+# Counts only in the namespaces that you open for it
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: pintu-agent }
+rules:
+- { apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], verbs: [create, delete] }
+- { apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [view, edit, admin], verbs: [bind] }
+---
+# Only for a look at the whole cluster
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: pintu-agent-view }
+rules:
+- { apiGroups: [rbac.authorization.k8s.io], resources: [clusterrolebindings], verbs: [create, delete] }
+- { apiGroups: [rbac.authorization.k8s.io], resources: [clusterroles], resourceNames: [view], verbs: [bind] }
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata: { name: pintu-agent, namespace: pintu, annotations: { kubernetes.io/service-account.name: pintu-agent } }

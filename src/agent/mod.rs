@@ -4,6 +4,7 @@
 mod config;
 mod guard;
 mod journal;
+mod k8s;
 mod logs;
 mod mongo;
 mod mysql;
@@ -92,13 +93,13 @@ pub enum Cmd {
         #[arg(long)]
         insecure: bool,
     },
-    /// Guard a server, database, bucket, log or port. Asks for whatever you leave out.
+    /// Guard a server, database, bucket, cluster, log or port. Asks for whatever you leave out.
     Add {
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]
         name: Option<String>,
-        /// Databases: how the agent signs in to make accounts.
+        /// Databases: how the agent signs in to make accounts. Kubernetes: the address of its API, when this agent doesn't run in the cluster.
         #[arg(long)]
         url: Option<String>,
         /// ssh and tcp: host and port.
@@ -110,6 +111,12 @@ pub enum Cmd {
         /// Logs: the files.
         #[arg(long, value_delimiter = ',')]
         files: Vec<String>,
+        /// Kubernetes: where people may do something, separated by commas. "*" is the whole cluster.
+        #[arg(long, value_delimiter = ',')]
+        namespaces: Vec<String>,
+        /// Kubernetes: a file with the authority of the cluster, when this agent doesn't run in it.
+        #[arg(long)]
+        ca: Option<String>,
         #[arg(long)]
         note: Option<String>,
         #[arg(long)]
@@ -153,8 +160,8 @@ pub async fn main(place: Place, cmd: Cmd) -> Result<()> {
     let state = place.state.unwrap_or_else(config::default_state);
     match cmd {
         Cmd::Join { server, token, name, insecure } => join(&config, &state, server, token, name, insecure).await,
-        Cmd::Add { kind, name, url, address, levels, files, note, tls, record, storage: s, force } => {
-            let given = Guarded { kind: kind.unwrap_or_default(), name: name.unwrap_or_default(), url: url.unwrap_or_default(), address: address.unwrap_or_default(), levels, files, note: note.unwrap_or_default(), tls: tls.unwrap_or_default(),
+        Cmd::Add { kind, name, url, address, levels, files, namespaces, ca, note, tls, record, storage: s, force } => {
+            let given = Guarded { kind: kind.unwrap_or_default(), name: name.unwrap_or_default(), url: url.unwrap_or_default(), address: address.unwrap_or_default(), levels, files, namespaces, tls_ca: ca.unwrap_or_default(), note: note.unwrap_or_default(), tls: tls.unwrap_or_default(),
                 bucket: s.bucket.unwrap_or_default(), folder: s.folder.unwrap_or_default(), region: s.region.unwrap_or_default(), account: s.account.unwrap_or_default(), jurisdiction: s.jurisdiction.unwrap_or_default(),
                 key: s.key.unwrap_or_default(), secret: s.secret.unwrap_or_default(), boundary: s.boundary.unwrap_or_default(), api: s.api.unwrap_or_default(), endpoint: s.endpoint.unwrap_or_default(), ..Default::default() };
             add(&config, &state, given, record, force).await
@@ -203,7 +210,7 @@ async fn join(path: &Path, state: &Path, server: String, token: Option<String>, 
 async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, force: bool) -> Result<()> {
     let c = if path.exists() { Config::load(path)? } else { Config::default() };
     if r.kind.is_empty() {
-        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, logs, s3, r2, b2, spaces, minio, silo or tcp", "")?;
+        r.kind = ask::line("What is it? postgres, mysql, mongodb, redis, ssh, kubernetes, logs, s3, r2, b2, spaces, minio, silo or tcp", "")?;
     }
     let kind = Kind::parse(&r.kind).with_context(|| format!("pintu doesn't know \"{}\"", r.kind))?;
     r.kind = r.kind.trim().to_ascii_lowercase();
@@ -229,13 +236,14 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
             r.url = ask::secret("Address")?;
         }
         Kind::S3 => ask_storage(&mut r)?,
+        Kind::Kubernetes => ask_cluster(&mut r)?,
         _ => {}
     }
     if r.levels.is_empty() {
         r.levels = match kind {
             Kind::Ssh => split(&ask::line("Which Linux users may people sign in as? Separate several with commas", "")?),
             Kind::Logs | Kind::Tcp => kind.levels().iter().map(|s| s.to_string()).collect(),
-            _ => split(&ask::line(&format!("What may people ask for? Choose from {}", kind.levels().join(", ")), "read,write")?),
+            _ => split(&ask::line(&format!("What may people ask for? Choose from {}", kind.levels().join(", ")), &kind.levels()[..2].join(","))?),
         };
     }
     if kind == Kind::Ssh {
@@ -263,7 +271,7 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
     }
     let mut block = String::from("\n[[resource]]\n");
     let mut put = |k: &str, v: toml::Value| block += &format!("{k} = {v}\n");
-    for (k, v) in [("name", &r.name), ("kind", &r.kind), ("url", &r.url), ("address", &r.address), ("note", &r.note), ("tls", &r.tls),
+    for (k, v) in [("name", &r.name), ("kind", &r.kind), ("url", &r.url), ("address", &r.address), ("note", &r.note), ("tls", &r.tls), ("tls_ca", &r.tls_ca),
         ("bucket", &r.bucket), ("folder", &r.folder), ("region", &r.region), ("account", &r.account), ("jurisdiction", &r.jurisdiction), ("key", &r.key), ("secret", &r.secret), ("boundary", &r.boundary), ("api", &r.api), ("endpoint", &r.endpoint)] {
         if !v.is_empty() {
             put(k, v.as_str().into());
@@ -272,6 +280,9 @@ async fn add(path: &Path, state: &Path, mut r: Guarded, record: Option<bool>, fo
     put("levels", r.levels.clone().into());
     if !r.files.is_empty() {
         put("files", r.files.clone().into());
+    }
+    if !r.namespaces.is_empty() {
+        put("namespaces", r.namespaces.clone().into());
     }
     if !r.host_keys.is_empty() {
         put("host_keys", r.host_keys.clone().into());
@@ -328,13 +339,36 @@ fn ask_storage(r: &mut Guarded) -> Result<()> {
     Ok(())
 }
 
+/// Where the cluster is, when this agent isn't in it, and what is open there.
+fn ask_cluster(r: &mut Guarded) -> Result<()> {
+    if !k8s::here() {
+        if r.url.is_empty() {
+            r.url = ask::line("Address of its API, like https://10.0.0.5:6443", "")?;
+        }
+        if r.secret.is_empty() {
+            eprintln!("The next one stays on this machine.");
+            r.secret = ask::secret("Token of the service account of this agent")?;
+        }
+    }
+    if r.namespaces.is_empty() {
+        r.namespaces = split(&ask::line("In which namespaces? Separate several with commas", "")?);
+    }
+    Ok(())
+}
+
 /// Would the account of `e` not be found anymore with these settings?
 fn moved(e: &Entry, now: Option<&Guarded>) -> bool {
     match (&e.place, now.map(Guarded::place)) {
         (_, None | Some(Err(_))) => true,
+        // Another list of namespaces is still the same cluster, and which ones it was is written down.
+        (Some(then), Some(Ok(now))) if then.kind == Kind::Kubernetes => (then.kind, &then.address, k8s::told(&then.database).1) != (now.kind, &now.address, k8s::told(&now.database).1),
         (Some(then), Some(Ok(now))) => *then != now,
         (None, _) => false,
     }
+}
+/// Does `e` reach something that these settings don't offer anymore?
+fn outside(e: &Entry, now: Option<&Guarded>) -> bool {
+    moved(e, now) || matches!((&e.place, now), (Some(p), Some(r)) if p.kind == Kind::Kubernetes && k8s::told(&p.database).0.iter().any(|n| !r.namespaces.contains(n)))
 }
 
 fn split(s: &str) -> Vec<String> {
@@ -392,6 +426,12 @@ fn alone(state: &Path) -> Result<std::fs::File> {
 }
 
 async fn run(path: PathBuf, state: PathBuf) -> Result<()> {
+    // In a cluster nobody is there to join it by hand. Afterwards it knows where it belongs, and the token is used up.
+    let joined = path.exists() && Config::load(&path)?.id != 0;
+    if let (false, Ok(server)) = (joined, std::env::var("PINTU_JOIN_URL")) {
+        let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        join(&path, &state, server, Some(set("PINTU_JOIN_TOKEN").context("set PINTU_JOIN_TOKEN too, from Agents → Add agent")?), set("PINTU_NAME"), set("PINTU_INSECURE").is_some()).await?;
+    }
     let config = Config::load(&path)?;
     ensure!(config.id != 0, "this agent doesn't belong to a server yet. Start with: pintu agent join");
     let server = pintu_core::server_url(&config.server, config.insecure)?;
@@ -408,6 +448,13 @@ async fn run(path: PathBuf, state: PathBuf) -> Result<()> {
         retry: Default::default(),
         out: Default::default(),
     });
+    // The settings can have changed while it was off. What they don't offer anymore ends now.
+    {
+        let (config, mut journal) = (agent.config.read(), agent.journal.lock());
+        for e in journal.all().iter().filter(|e| !moved(e, config.get(&e.resource)) && outside(e, config.get(&e.resource))) {
+            journal.over(e.access);
+        }
+    }
     // Runs by itself: what has expired goes away, also while the server can't be reached.
     tokio::spawn(agent.clone().clean_up());
     tokio::spawn(agent.clone().watch_config());
@@ -537,8 +584,12 @@ impl Agent {
                 Ok(c)
             }
             Err(e) => {
+                if e.is::<guard::Taken>() {
+                    self.journal.lock().remove(s.access)?;
+                    return Err(e);
+                }
                 // It may have been made halfway. After waiting in vain it can even appear later, so then look again.
-                let late = e.downcast_ref::<tokio::time::error::Elapsed>().is_some();
+                let late = guard::is_late(&e);
                 let gone = guard::remove(&r, &account, &key, s.access).await.is_ok();
                 if gone && !late {
                     self.journal.lock().remove(s.access)?;
@@ -587,8 +638,11 @@ impl Agent {
         self.journal.lock().over(e.access);
         if e.place.as_ref().is_none_or(|p| p.kind.has_accounts()) {
             let r = self.config.read().get(&e.resource).cloned();
-            let r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
+            let mut r = r.with_context(|| format!("{} is no longer in the settings, so its account {} can't be removed. Put it back for a moment", e.resource, e.account))?;
             ensure!(!moved(e, Some(&r)), "{} leads somewhere else now, so its account {} can't be removed. Set it back for a moment", e.resource, e.account);
+            if let Some(p) = e.place.as_ref().filter(|p| p.kind == Kind::Kubernetes) {
+                r.namespaces = k8s::told(&p.database).0;
+            }
             guard::remove(&r, &e.account, &e.key, e.access).await?;
         }
         self.journal.lock().remove(e.access)
@@ -625,7 +679,7 @@ impl Agent {
                 Ok(c) => {
                     let resources = c.public();
                     // What is in use at a place that goes away ends now, while its address is still known.
-                    let going: Vec<Entry> = self.journal.lock().all().into_iter().filter(|e| moved(e, c.get(&e.resource))).collect();
+                    let going: Vec<Entry> = self.journal.lock().all().into_iter().filter(|e| outside(e, c.get(&e.resource))).collect();
                     futures_util::future::join_all(going.iter().map(|e| self.clone().end(e.access))).await;
                     {
                         let mut own = self.config.write();

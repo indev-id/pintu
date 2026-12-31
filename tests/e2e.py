@@ -415,6 +415,9 @@ try:
     srv = server()
     ok("nothing is left in the journal", wait(lambda: json.loads(journal.read_text()) == [], 5))
     wait(lambda: not budi.get("/access")[1], 15)
+    last, every = budi.get("/access?scope=recent")[1], budi.get("/access?scope=all")[1]
+    newest = sorted({(a["resource"]["name"], a["level"]): a["id"] for a in reversed(every) if a["status"] != "failed"}.values(), reverse=True)[:20]
+    ok("what someone used last is there once for each thing and level, the newest first", last and [a["id"] for a in last] == newest and all(a["mine"] for a in last + anna.get("/access?scope=recent")[1]), (len(last), newest))
 
     docker("pause", db["valkey"][0])
     wait(lambda: any(r["online"] for r in budi.get("/resources")[1]), 15)
@@ -436,15 +439,15 @@ try:
     lines = anna.get("/audit")[1]
     ok("it has the whole story", {"access.start", "access.gone", "user.remove", "access.connect"} <= {l["action"] for l in lines}, {l["action"] for l in lines})
     ok("and nobody touched it", anna.get("/audit/verify")[1]["ok"])
-    import sqlite3
-    c = sqlite3.connect(DATA / "pintu.db", timeout=10)
     try:
-        c.execute("DELETE FROM audit WHERE id=3")
+        with Database(DATA) as db:
+            db.execute("DELETE FROM audit WHERE id=3")
         ok("the database refuses to change it", False)
-    except sqlite3.Error:
-        ok("the database refuses to change it", True)
-    c.executescript("DROP TRIGGER audit_no_update; UPDATE audit SET text='nothing happened' WHERE id=5;")
-    c.close()
+    except RuntimeError as e:
+        ok("the database refuses to change it", "only grows" in str(e), e)
+    with Database(DATA) as db:
+        db.execute("DROP TRIGGER audit_no_update")
+        db.execute("UPDATE audit SET text='nothing happened' WHERE id=5")
     ok("and someone who forces it is noticed", anna.get("/audit/verify")[1] == {"ok": False, "line": 5}, anna.get("/audit/verify"))
 except Exception:
     ok("the test ran to its end", False, traceback.format_exc())

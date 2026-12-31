@@ -29,12 +29,12 @@ macro_rules! pictures {
     ($($id:literal),*) => { &[$(Picture { id: $id, png: include_bytes!(concat!("mail/", $id, ".png")) }),*] };
 }
 /// 96 x 96: the files of web/logos on a white tile. pintu.png is brand/pintu-icon.svg, 64 x 64.
-static PICTURES: &[Picture] = pictures!["pintu", "postgres", "mysql", "mariadb", "mongodb", "redis", "valkey", "ssh", "logs", "s3", "r2", "b2", "spaces", "minio", "silo", "tcp"];
+static PICTURES: &[Picture] = pictures!["pintu", "postgres", "mysql", "mariadb", "mongodb", "redis", "valkey", "ssh", "kubernetes", "logs", "s3", "r2", "b2", "spaces", "minio", "silo", "tcp"];
 
 fn picture(id: &str) -> Option<&'static Picture> {
     PICTURES.iter().find(|p| p.id == id)
 }
-fn kind_name(brand: &str) -> &str {
+pub fn kind_name(brand: &str) -> &str {
     match brand {
         "postgres" => "PostgreSQL",
         "mysql" => "MySQL",
@@ -43,6 +43,7 @@ fn kind_name(brand: &str) -> &str {
         "redis" => "Redis",
         "valkey" => "Valkey",
         "ssh" => "Linux server",
+        "kubernetes" => "Kubernetes",
         "logs" => "Logs",
         "s3" => "Amazon S3",
         "r2" => "Cloudflare R2",

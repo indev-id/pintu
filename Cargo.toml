@@ -2,7 +2,7 @@
 members = [".", "crates/core", "crates/client"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/indev-id/pintu"
@@ -26,7 +26,7 @@ path = "src/main.rs"
 default = ["server", "agent"]
 # The parts can be built alone. The client needs neither, and that is what Windows gets.
 server = ["dep:axum", "dep:tower-http", "dep:rusqlite", "dep:r2d2", "dep:r2d2_sqlite", "dep:chacha20poly1305", "dep:base64", "dep:parking_lot", "dep:sha1", "dep:hmac", "dep:sha2", "dep:argon2", "dep:qrcode", "dep:reqwest", "dep:lettre", "dep:chrono", "dep:flate2"]
-agent = ["dep:tokio-postgres", "dep:postgres-protocol", "dep:toml", "dep:tokio-postgres-rustls", "dep:rustls-native-certs", "dep:mysql_async", "dep:mongodb", "dep:redis", "dep:ssh-key", "dep:sha2", "dep:parking_lot", "dep:rpassword", "dep:libc", "dep:russh", "dep:flate2", "dep:reqwest", "dep:hmac", "dep:chrono", "dep:argon2", "dep:chacha20poly1305"]
+agent = ["dep:base64", "dep:tokio-postgres", "dep:postgres-protocol", "dep:toml", "dep:tokio-postgres-rustls", "dep:rustls-native-certs", "dep:mysql_async", "dep:mongodb", "dep:redis", "dep:ssh-key", "dep:sha2", "dep:parking_lot", "dep:rpassword", "dep:libc", "dep:russh", "dep:flate2", "dep:reqwest", "dep:hmac", "dep:chrono", "dep:argon2", "dep:chacha20poly1305"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -40,8 +40,8 @@ flate2 = { version = "1", optional = true }
 futures-util = "0.3.34"
 hex = "0.4.3"
 hmac = { version = "0.13", optional = true }
-pintu-client = { version = "0.2.0", path = "crates/client" }
-pintu-core = { version = "0.2.0", path = "crates/core" }
+pintu-client = { version = "0.3.0", path = "crates/client" }
+pintu-core = { version = "0.3.0", path = "crates/core" }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "hostname", "pool"], optional = true }
 mongodb = { version = "3", optional = true }
 mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring"], optional = true }
@@ -55,7 +55,8 @@ redis = { version = "1.8.5", default-features = false, features = ["tokio-rustls
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"], optional = true }
 rpassword = { version = "8.0.0", optional = true }
 russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-gcm", "kex-mlkem"], optional = true }
-rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+# The database file is encrypted, by SQLCipher. OpenSSL is built in, so the program stays one file that needs nothing else.
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = { version = "0.8.5", optional = true }
 serde = { version = "1.0.230", features = ["derive"] }

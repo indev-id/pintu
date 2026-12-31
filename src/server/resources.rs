@@ -4,7 +4,7 @@ use super::audit::{self, On};
 use super::auth::{Admin, User};
 use super::db::Js;
 use super::error::{ApiResult, AppError};
-use super::rules::{self, People, Progress, Rule, Rules};
+use super::rules::{People, Progress, Rule, Rules};
 use super::{access, notify, requests, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -26,13 +26,13 @@ pub struct Item {
     /// Level to rule. "*" stands for every other level.
     pub rules: HashMap<String, i64>,
     pub teams: Vec<i64>,
-    pub projects: Vec<i64>,
+    pub workspaces: Vec<i64>,
     /// The agent doesn't guard it anymore.
     pub gone: bool,
 }
 
 /// The columns that `item` reads, from `resources r`.
-pub const ITEM: &str = "r.id,r.agent_id,r.key,r.name,r.info,r.rules,r.teams,r.gone,(SELECT json_group_array(p.project_id) FROM project_resources p WHERE p.resource_id=r.id) AS projects";
+pub const ITEM: &str = "r.id,r.agent_id,r.key,r.name,r.info,r.rules,r.teams,r.gone,(SELECT json_group_array(p.workspace_id) FROM workspace_resources p WHERE p.resource_id=r.id) AS workspaces";
 /// Whose logo it wears: MariaDB is one kind with MySQL, and Valkey with Redis.
 pub const BRAND: &str = "COALESCE(NULLIF(json_extract(r.info,'$.brand'),''),r.kind)";
 
@@ -45,7 +45,7 @@ pub fn item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         info: r.get::<_, Js<_>>("info")?.0,
         rules: r.get::<_, Js<_>>("rules")?.0,
         teams: r.get::<_, Js<_>>("teams")?.0,
-        projects: r.get::<_, Js<_>>("projects")?.0,
+        workspaces: r.get::<_, Js<_>>("workspaces")?.0,
         gone: r.get("gone")?,
     })
 }
@@ -53,20 +53,20 @@ pub fn item(r: &rusqlite::Row) -> rusqlite::Result<Item> {
 const HAS: &str = "status='active' AND (expires_at IS NULL OR expires_at>?)";
 
 impl Item {
-    /// Without teams and projects, everyone may know that it exists and ask for it.
+    /// Without teams and workspaces, everyone may know that it exists and ask for it.
     pub fn may_ask(&self, user: i64, people: &People) -> bool {
         people.sees_all(user)
-            || (self.teams.is_empty() && self.projects.is_empty())
+            || (self.teams.is_empty() && self.workspaces.is_empty())
             || self.teams.iter().any(|t| people.in_team(*t, user))
-            || self.projects.iter().any(|p| people.in_project(*p, user))
+            || self.workspaces.iter().any(|p| people.in_workspace(*p, user))
     }
     /// An admin can give access to someone who may not ask for it. They have to see it to use it, but may not ask for more.
     pub fn known(&self, c: &Connection, user: i64, people: &People) -> ApiResult<bool> {
         let has = || c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM grants WHERE {HAS} AND user_id=? AND resource_id=?)"), (now_ms(), user, self.id), |r| r.get(0));
         Ok(self.may_ask(user, people) || has()?)
     }
-    pub fn rule<'a>(&self, all: &'a Rules, level: &str) -> ApiResult<&'a Rule> {
-        all.get(self.rules.get(level).or_else(|| self.rules.get("*")).copied())
+    pub fn rule(&self, all: &Rules, level: &str) -> ApiResult<Rule> {
+        Ok(all.get(self.rules.get(level).or_else(|| self.rules.get("*")).copied())?.for_thing(self.id))
     }
     pub fn brand(&self) -> &str {
         if self.info.brand.is_empty() { self.info.kind.as_str() } else { &self.info.brand }
@@ -121,7 +121,8 @@ pub async fn list(State(app): State<AppState>, u: User) -> ApiResult<Json<Value>
         .read(move |c| {
             let (people, rules, mut held) = (People::load(c)?, Rules::load(c)?, held(c, u.id)?);
             let names = |sql: &str| -> ApiResult<HashMap<i64, String>> { Ok(c.prepare_cached(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?) };
-            let (agents, projects) = (names("SELECT id,name FROM agents")?, names("SELECT id,name FROM projects")?);
+            let agents = names("SELECT id,name FROM agents")?;
+            let workspaces = super::workspaces::labels(c)?;
             let mut out = vec![];
             for i in all(c)? {
                 let mut grants = held.remove(&i.id).unwrap_or_default();
@@ -143,8 +144,8 @@ pub async fn list(State(app): State<AppState>, u: User) -> ApiResult<Json<Value>
                     "agent": agents.get(&i.agent), "agent_id": i.agent, "online": online.contains(&i.agent) && !i.gone, "gone": i.gone, "ask": ask && !i.gone, "max_minutes": i.info.max_minutes, "recorded": i.info.recorded,
                     "direct": if grants.is_empty() { "" } else { &i.info.direct },
                     "grants": grants.iter().map(|g| json!({ "id": g.id, "level": g.level, "expires_at": g.until })).collect::<Vec<_>>(),
-                    // Members only hear of the projects that they are in.
-                    "projects": i.projects.iter().filter(|p| u.sees_all() || people.in_project(**p, u.id)).map(|p| json!({ "id": p, "name": projects.get(p) })).collect::<Vec<_>>(),
+                    // Members only hear of the workspaces that they are in.
+                    "workspaces": i.workspaces.iter().filter(|p| u.sees_all() || people.in_workspace(**p, u.id)).filter_map(|p| workspaces.get(p)).collect::<Vec<_>>(),
                 });
                 if u.sees_all() {
                     (v["rules"], v["teams"]) = (json!(i.rules), json!(i.teams));
@@ -156,8 +157,13 @@ pub async fn list(State(app): State<AppState>, u: User) -> ApiResult<Json<Value>
         .await
 }
 
+#[derive(Default, Deserialize)]
+pub struct Whom {
+    /// Someone else who should have it.
+    pub user: Option<i64>,
+}
 /// Who would decide about this, for each level. So whoever asks knows it before they ask, and whom to talk to.
-pub async fn deciders(State(app): State<AppState>, u: User, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+pub async fn deciders(State(app): State<AppState>, u: User, Path(id): Path<i64>, Query(w): Query<Whom>) -> ApiResult<Json<Value>> {
     let can_send = app.settings().can_send();
     app.db
         .read(move |c| {
@@ -165,11 +171,20 @@ pub async fn deciders(State(app): State<AppState>, u: User, Path(id): Path<i64>)
             if !it.known(c, u.id, &people)? || (it.gone && !u.sees_all()) {
                 return Err(AppError::NotFound);
             }
+            let who = w.user.unwrap_or(u.id);
+            if who != u.id {
+                requests::may_give(&u, who, &it, &people)?;
+            }
             let mut out = serde_json::Map::new();
             for l in &it.info.levels {
                 let r = it.rule(&rules, l)?;
-                let possible = Progress::new(&r.steps, &people, u.id, &[]).feasible();
-                out.insert(l.clone(), json!({ "rule": r.name, "steps": people.flow(&r.steps, Some(u.id), true), "possible": possible, "codes": r.codes && can_send, "otp": r.otp_use }));
+                let possible = Progress::new(&r.steps, &people, who, &[]).feasible();
+                let mut v = json!({ "rule": r.name, "steps": people.flow(&r.steps, Some(who), true), "possible": possible, "codes": r.codes && can_send, "otp": r.otp_use });
+                if who != u.id {
+                    // Is the yes of the one who gives it enough, or do others have to say yes too?
+                    v["enough"] = json!(requests::enough(&r, &people, who, u.id).is_none());
+                }
+                out.insert(l.clone(), v);
             }
             Ok(Json(json!(out)))
         })
@@ -210,8 +225,8 @@ pub async fn edit(State(app): State<AppState>, Admin(u): Admin, Path(id): Path<i
                 say.push(format!("every level needs \"{}\"", rules.get(None)?.name));
             }
             say.push(match b.teams.len() {
-                0 if old.projects.is_empty() => "everyone can ask".into(),
-                0 => "the people of its projects can ask".into(),
+                0 if old.workspaces.is_empty() => "everyone can ask".into(),
+                0 => "the people of its workspaces can ask".into(),
                 n => format!("{n} teams can ask"),
             });
             let text = format!("Changed {}: {}", old.name, say.join(", "));
@@ -261,6 +276,6 @@ pub fn using(c: &Connection, f: impl Fn(&Item) -> bool) -> ApiResult<Option<Stri
 }
 
 /// The rule of a level, for the one place that has no list of them at hand.
-pub fn rule_of(c: &Connection, it: &Item, level: &str) -> ApiResult<rules::Rule> {
-    Ok(it.rule(&Rules::load(c)?, level)?.clone())
+pub fn rule_of(c: &Connection, it: &Item, level: &str) -> ApiResult<Rule> {
+    it.rule(&Rules::load(c)?, level)
 }

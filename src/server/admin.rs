@@ -214,21 +214,21 @@ pub async fn test_message(State(app): State<AppState>, Admin(u): Admin) -> ApiRe
 
 // ---- audit log
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Look {
-    before: Option<i64>,
+    pub before: Option<i64>,
     #[serde(default)]
-    q: String,
+    pub q: String,
     /// The first part of the action, like "grant".
     #[serde(default)]
-    about: String,
+    pub about: String,
     /// What this person did, and what happened to them.
-    user: Option<i64>,
-    resource: Option<i64>,
-    project: Option<i64>,
-    from: Option<i64>,
+    pub user: Option<i64>,
+    pub resource: Option<i64>,
+    pub workspace: Option<i64>,
+    pub from: Option<i64>,
     /// How many, up to 500.
-    limit: Option<i64>,
+    pub limit: Option<i64>,
 }
 pub async fn audit(State(app): State<AppState>, _: Overseer, Query(l): Query<Look>) -> ApiResult<Json<Value>> {
     app.db
@@ -241,7 +241,8 @@ pub async fn audit(State(app): State<AppState>, _: Overseer, Query(l): Query<Loo
                 .maybe("who || char(10) || text || char(10) || action || char(10) || ip LIKE ? ESCAPE '\\'", text(&l.q))
                 .maybe("? IN (user_id, json_extract(NULLIF(about,''),'$.user.id'))", l.user)
                 .maybe("json_extract(NULLIF(about,''),'$.resource.id')=?", l.resource)
-                .maybe("json_extract(NULLIF(about,''),'$.project.id')=?", l.project);
+                // Workspaces were called projects until 0.2, and these lines stay as they were written.
+                .maybe("coalesce(json_extract(NULLIF(about,''),'$.workspace.id'), json_extract(NULLIF(about,''),'$.project.id'))=?", l.workspace);
             let mut q = c.prepare_cached(&format!("SELECT id,at,who,ip,action,text,user_id,NULLIF(about,'') FROM audit {} ORDER BY id DESC LIMIT {}", w.sql(), l.limit.unwrap_or(100).clamp(1, 500)))?;
             let v: Vec<Value> = q
                 .query_map(w.values(), |r| {

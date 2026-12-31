@@ -1,7 +1,7 @@
 //! The way through the server, from a person to the agent. Also the signal for open pages that something changed.
 
 use super::audit::{self, On};
-use super::auth::User;
+use super::auth::{User, Via};
 use super::error::{ApiResult, AppError};
 use super::AppState;
 use axum::extract::ws::{CloseFrame, Message as Frame, WebSocket, WebSocketUpgrade};
@@ -30,7 +30,7 @@ fn close(why: &str) -> Frame {
 }
 
 pub async fn tunnel(State(app): State<AppState>, u: User, Path(id): Path<i64>, Query(logs): Query<LogOptions>, ws: WebSocketUpgrade) -> ApiResult<Response> {
-    if !u.token {
+    if u.via != Via::Cli {
         return Err(AppError::no("Tunnels are for the command line"));
     }
     let ip = u.ip.clone();

@@ -65,7 +65,7 @@ export async function viewJoin() {
   try { i = await post('/auth/join/look', { token }); } catch (e) { return problem("This link doesn't work", e.message, html`<a class="btn" href="/">Go to sign in</a>`); }
   const again = !!i.name, role = i.role === 'member' ? 'a member' : `an ${i.role}`;
   show(html`<h1>${again ? 'Choose a new password' : 'Welcome to pintu'}</h1>
-    <p class="muted">${again ? 'You are signed out everywhere else, and set up your authenticator app again.' : `You were invited as ${role}${i.project ? `, and start in the project ${i.project}` : ''}.`}</p>
+    <p class="muted">${again ? 'You are signed out everywhere else, and set up your authenticator app again.' : `You were invited as ${role}${i.workspace ? `, and start in the workspace ${i.workspace}` : ''}.`}</p>
     <form>${field('Email', html`<input type="email" value="${i.email}" autocomplete="username" readonly>`)}${field('Your name', html`<input type="text" name="name" value="${i.name || ''}" autocomplete="name" placeholder="First and last name" required autofocus>`)}
       ${newPassword('Password', 'password')}${errorAnd('Continue')}</form>`);
   submit($('form'), async (d) => { await post('/auth/join', { ...d, token }); await enter(); });

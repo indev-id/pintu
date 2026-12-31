@@ -35,7 +35,7 @@ Removing a resource also removes its history. The audit log stays, and can't be 
 ## Audit log
 
 Each line shows who it is about, an arrow, and what: a check when something was granted or worked, a cross when it was refused, taken
-away or failed, and a clock when it still waits. Narrow it down by time, subject, person, resource and project. A person's lines are what they did and
+away or failed, and a clock when it still waits. Narrow it down by time, subject, person, resource and workspace. A person's lines are what they did and
 what was done for them. Click a line to open its request. Names stay as they were, also when something is renamed or removed later.
 
 Lines from before pintu kept who and what they are about only show who did it.

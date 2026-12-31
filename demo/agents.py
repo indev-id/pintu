@@ -41,6 +41,7 @@ def guard(agent, resources):
 def web(step):
     """1: how it starts. 2: a cache is told to be something else, and two things are taken out. 3: how it stays."""
     db, at = dict(tls="off"), "http://localhost:3928"
+    cluster = dict(kind="kubernetes", url="https://cluster:6443", tls_ca="/shared/cluster-ca.crt", secret=(SHARED / "cluster-token").read_text().strip())
     files = dict(levels=["read", "write"], endpoint=at, tls="off")
     return [r for r in [
         dict(name="orders-db", kind="postgres", note="Orders and customers", levels=["read", "write", "schema"], url=PG.format("demo-pintu", "orders"), owner="shop_app", **db),
@@ -56,6 +57,8 @@ def web(step):
         dict(name="photos", kind="silo", note="Pictures of the shop and the team", bucket="photos", key="agent-photos", secret="demo-pintu", api="http://photos:9000", **{**files, "endpoint": "http://localhost:3929"}),
         dict(name="shop-logs", kind="logs", note="What the shop is doing", levels=["read"], files=["/var/log/shop/*.log"]),
         dict(name="web-1", kind="ssh", note="The server of the shop", levels=["deploy", "ops"], address="127.0.0.1:22", record=True),
+        dict(name="shop-dev", note="The shop to try things", levels=["view", "edit", "admin"], namespaces=["shop-dev"], **cluster),
+        dict(name="shop-prod", note="The shop that customers see", levels=["view", "edit"], namespaces=["shop-prod"], **cluster),
         dict(name="mailbox", kind="tcp", note="The mail of this demo, as a web page", levels=["connect"], address="mail:8025") if step != 2 else None,
         # Someone changed the password of the database, and forgot the agent.
         dict(name="legacy-db", kind="postgres", note="The shop from before 2020", levels=["read"], url=PG.format("demo-pintu" if step < 3 else "changed-by-someone", "legacy"), **db),

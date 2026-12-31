@@ -39,6 +39,19 @@ These find the password in their environment. `{url}` and `{password}` work too,
 can see the password while the program runs. Any other program finds `PINTU_URL`, `PINTU_PORT`, `PINTU_USER`, `PINTU_PASSWORD` and
 `PINTU_DATABASE` in its environment.
 
+### Kubernetes
+
+```bash
+pintu connect shop-cluster -- kubectl get pods
+pintu connect shop-cluster -- k9s
+pintu connect shop-cluster                       # shows a line to paste into another terminal
+```
+
+pintu writes a kubeconfig of its own for this one time, and removes it at the end. Your `~/.kube/config` is never touched. Two at the same time each have their own. The third one shows a line with
+`export KUBECONFIG=…`, for every program that you start in that terminal, or to choose as a file in Lens. The first namespace that you may see is chosen already.
+
+If you may have more than one level, say which: `pintu connect shop-cluster --level edit -- kubectl rollout restart deployment/web`.
+
 ### Files
 
 ```bash

@@ -1,13 +1,14 @@
 //! An access is one short use of a grant, with an account of its own that disappears afterwards.
 
 use super::audit::{self, On, Who};
-use super::auth::{Role, User};
+use super::auth::{Role, User, Via};
 use super::db::Where;
 use super::error::{ApiResult, AppError};
 use super::grants::{self, Scope, PAST};
 use super::notify::{self, Message};
 use super::resources::{self, BRAND};
-use super::{requests, AppState};
+use super::rules::People;
+use super::{requests, workspaces, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use pintu_core::proto::{valid_level, Credentials, Kind, Start, ToAgent, MAX_ACCESS_MINUTES};
@@ -45,14 +46,26 @@ pub fn turn(c: &Connection, id: i64, to: Turn) -> ApiResult<bool> {
     Ok(n == 1)
 }
 
+/// How many of the last uses someone sees.
+const RECENT: usize = 20;
 pub async fn list(State(app): State<AppState>, u: User, Query(s): Query<Scope>) -> ApiResult<Json<Value>> {
-    let mine = !(matches!(s.scope.as_str(), "all" | "now") && u.sees_all());
-    let now_only = s.scope != "all";
+    // The last use of each thing at each level, for the start page of someone.
+    let recent = s.scope == "recent";
+    let now_only = !recent && s.scope != "all";
     app.db
         .read(move |c| {
-            let mut w = Where::default().maybe("x.user_id=?", mine.then_some(u.id)).maybe("x.user_id=?", s.user).maybe("x.resource_id=?", s.resource);
+            let mine = !s.everyone(c, &u)? && !(s.scope == "now" && u.sees_all());
+            let mut w = Where::default()
+                .maybe("x.user_id=?", mine.then_some(u.id))
+                .maybe("x.user_id=?", s.user)
+                .maybe("x.resource_id=?", s.resource)
+                .maybe("x.resource_id IN (SELECT resource_id FROM workspace_resources WHERE workspace_id=?)", s.workspace)
+                .maybe(grants::IN_IT, s.workspace.filter(|_| !u.sees_all()));
             if now_only {
                 w = w.fixed("x.status IN ('starting','active','ending')");
+            }
+            if recent {
+                w = w.and("x.id IN (SELECT MAX(id) FROM access WHERE user_id=? AND status<>'failed' GROUP BY resource_id,level)", u.id);
             }
             let mut q = c.prepare_cached(&format!(
                 "SELECT x.id,x.grant_id,x.level,x.account,x.status,x.error,x.started_at,x.expires_at,x.ended_at,u.id AS user_id,u.name AS user,u.email,r.id AS resource_id,r.name AS resource,r.kind,{BRAND} AS brand,
@@ -61,7 +74,7 @@ pub async fn list(State(app): State<AppState>, u: User, Query(s): Query<Scope>) 
                  FROM (SELECT * FROM access x {} ORDER BY x.id DESC {}) x JOIN users u ON u.id=x.user_id JOIN resources r ON r.id=x.resource_id LEFT JOIN connections n ON n.access_id=x.id
                  GROUP BY x.id ORDER BY x.id DESC",
                 w.sql(),
-                if now_only { String::new() } else { format!("LIMIT {PAST}") }
+                if now_only { String::new() } else { format!("LIMIT {}", if recent { RECENT } else { PAST }) }
             ))?;
             let v: Vec<Value> = q
                 .query_map(w.values(), |r| {
@@ -141,7 +154,7 @@ pub async fn start(State(app): State<AppState>, u: User, Json(b): Json<Use>) -> 
             let r = usable(c, &who, grant)?;
             c.execute(
                 "INSERT INTO access(grant_id,user_id,resource_id,level,status,started_at,expires_at,session) VALUES(?,?,?,?,'starting',?,?,?)",
-                (grant, who.id, r.item.id, &r.level, now_ms(), r.until, if who.token { &who.session } else { "" }),
+                (grant, who.id, r.item.id, &r.level, now_ms(), r.until, if who.via == Via::Cli { &who.session } else { "" }),
             )?;
             Ok((c.last_insert_rowid(), r))
         })
@@ -223,9 +236,9 @@ pub async fn end(State(app): State<AppState>, u: User, Path(id): Path<i64>) -> A
     let agent = app
         .db
         .write(move |c| {
-            let (user, name, resource, agent): (i64, String, String, i64) =
-                c.query_row("SELECT x.user_id,u.name,r.name,r.agent_id FROM access x JOIN resources r ON r.id=x.resource_id JOIN users u ON u.id=x.user_id WHERE x.id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-            if user != u.id && u.role != Role::Admin {
+            let (user, name, resource, agent, thing): (i64, String, String, i64, i64) =
+                c.query_row("SELECT x.user_id,u.name,r.name,r.agent_id,r.id FROM access x JOIN resources r ON r.id=x.resource_id JOIN users u ON u.id=x.user_id WHERE x.id=?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+            if user != u.id && u.role != Role::Admin && !workspaces::looks_after(&u, &People::load(c)?, user, thing) {
                 return Err(AppError::NotFound);
             }
             if !turn(c, id, Turn::Ending)? {

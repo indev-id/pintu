@@ -1,16 +1,20 @@
 // pintu: settings. How pintu looks, reaches people and stays safe.
 import { html, attrs, raw, $, api, post, put, toast, busy, submit, field, opt, block, toggle, passwordInput } from './lib.js';
 import { info } from './ui.js';
-import { whoAmI, page, head, note, brand, bytes, plural } from './common.js';
+import { whoAmI, isLocal, page, head, note, brand, bytes, plural } from './common.js';
 
 const SECURITY = [['starttls', 'STARTTLS'], ['tls', 'TLS'], ['none', 'None, only inside your own network']];
 const form = (s) => {
   const text = (name, label, hint, more) => field(label, html`<input ${attrs({ type: 'text', name, value: s[name], autocomplete: 'off', ...more })}>`, hint);
   const secret = (name, label, hint, placeholder) => field(label, passwordInput({ name, value: s[name], placeholder, autocomplete: 'off' }), hint);
   const address = s.fixed_url ? ['Set when pintu was started, which counts more than this.', { placeholder: s.url, disabled: true }] : ['Used in links and messages. It must be the one that people open.', { placeholder: s.url }];
+  const other = s.url !== location.origin && !/\.localhost(:|$)/.test(location.host);
   return html`<form>
-    ${block('General', '', html`${text('site_name', 'Name', '', { placeholder: 'pintu', required: true, maxlength: 60 })}${text('base_url', 'Address', ...address)}`)}
+    ${block('General', '', html`${text('site_name', 'Name', '', { placeholder: 'pintu', required: true, maxlength: 60 })}${text('base_url', 'Address', ...address)}
+      ${other || isLocal(s.url) ? note('alert', isLocal(s.url) ? html`Links in messages go to <b>${s.url}</b>, which only works on the machine that pintu runs on. Put in the address that your team opens.` : html`Links in messages go to <b>${s.url}</b>, but you opened pintu at <b>${location.origin}</b>. That is fine when both work for your team.`) : ''}`)}
     ${block('Sign-in', '', toggle('require_2fa', s.require_2fa, 'Everyone needs an authenticator app', 'Without it, a stolen password is enough to ask in the name of someone.'))}
+    ${block('Workspaces', 'Every workspace can have managers, who look after its people.', toggle('managers_invite', s.managers_invite, 'Managers may invite new people', 'Only as members of their workspace, and only by email, so they never see the link. You hear about each one. When it is off, managers only bring in people who are here already.'))}
+    ${block('MCP', html`For AI assistants like Claude Code. Everyone makes <a class="link" href="/mcp">their own tokens</a>.`, toggle('mcp', s.mcp, 'People may connect AI assistants over MCP', 'They look things up and ask for access in the name of a person. They never approve, and never see a password. Turning it off shuts all of them out right away.'))}
     ${block('Recordings', 'What people did on servers that are recorded.', text('keep_recordings', 'Delete them after', `In days. With 0 they stay for good. Now there ${s.recordings.count === 1 ? 'is' : 'are'} ${plural(s.recordings.count, 'recording')}, which take ${bytes(s.recordings.bytes)}.`, { type: 'number', placeholder: '90', min: 0, max: 3650, required: true }))}
     ${block(html`${brand('slack', 'xs')}Slack`, html`Approvers get a message with their code, and people can ask with <b>/pintu</b>.`, html`
       ${secret('slack_token', opt('Bot token'), 'It needs chat:write, im:write, users:read, users:read.email and commands.', 'xoxb-…')}

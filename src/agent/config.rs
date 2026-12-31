@@ -29,6 +29,7 @@ pub struct Guarded {
     /// which work like s3.
     pub kind: String,
     /// For databases: how the agent signs in to make accounts. `${NAME}` is replaced by an environment variable.
+    /// For Kubernetes: the address of its API. Left out: the cluster that this agent runs in.
     pub url: String,
     /// host:port to connect people to. Databases take it from the url.
     pub address: String,
@@ -69,6 +70,10 @@ pub struct Guarded {
     /// Storage that is not where it usually is: what makes the keys, and what has the files.
     pub api: String,
     pub endpoint: String,
+    /// Kubernetes: where people may do something. ["*"] is the whole cluster.
+    pub namespaces: Vec<String>,
+    /// Kubernetes: the namespace for the accounts that pintu makes. Left out: the one of this agent, or "pintu".
+    pub home: String,
 }
 
 /// Where an account was made. The settings can name another place by the time it has to go.
@@ -84,6 +89,9 @@ impl Guarded {
         let kind = self.kind()?;
         if kind == Kind::S3 {
             return Ok(super::s3::place(self));
+        }
+        if kind == Kind::Kubernetes {
+            return Ok(Place { kind, address: self.address()?, database: super::k8s::whereabouts(self) });
         }
         Ok(if kind.has_accounts() { Place { kind, address: self.address()?, database: self.database()? } } else { Place { kind, address: String::new(), database: String::new() } })
     }
@@ -121,6 +129,9 @@ impl Guarded {
             return with_port(&self.address, self.kind()?.port());
         }
         let kind = self.kind()?;
+        if kind == Kind::Kubernetes {
+            return super::k8s::address(self);
+        }
         let url = self.url()?;
         let (scheme, rest) = url.split_once("://").with_context(|| format!("{}: set a url or an address", self.name))?;
         ensure!(!scheme.ends_with("+srv"), "{}: people can't be connected through an address with +srv. Use the host of one server", self.name);
@@ -172,6 +183,10 @@ impl Guarded {
         match kind {
             Kind::Logs => ensure!(!self.files.is_empty() && self.files.iter().all(|f| f.starts_with('/')), "{}: set files, each from the root, like /var/log/nginx/*.log", self.name),
             Kind::S3 => super::s3::verify(self)?,
+            Kind::Kubernetes => {
+                super::k8s::verify(self)?;
+                self.address()?;
+            }
             _ => {
                 self.address()?;
             }
@@ -183,7 +198,7 @@ impl Guarded {
             ensure!(self.is_local() || !self.host_keys.is_empty(), "{}: to record another machine, the agent has to know it. Set host_keys to the line that this prints: ssh-keyscan -t ed25519 {}", self.name, self.address()?.rsplit_once(':').map_or("", |(h, _)| h));
         }
         ensure!(self.max_minutes >= 0, "{}: max_minutes can't be negative", self.name);
-        Ok(Resource { name: self.name.clone(), kind, levels: self.levels.clone(), note: self.note.clone(), database: if kind == Kind::S3 { super::s3::shown(self) } else { self.database()? }, direct: self.direct.clone(), max_minutes: self.max_minutes, brand: if Kind::BRANDS.contains(&self.kind.as_str()) { self.kind.clone() } else { String::new() }, recorded: self.record })
+        Ok(Resource { name: self.name.clone(), kind, levels: self.levels.clone(), note: self.note.clone(), database: match kind { Kind::S3 => super::s3::shown(self), Kind::Kubernetes => super::k8s::shown(self), _ => self.database()? }, direct: self.direct.clone(), max_minutes: self.max_minutes, brand: if Kind::BRANDS.contains(&self.kind.as_str()) { self.kind.clone() } else { String::new() }, recorded: self.record })
     }
 }
 

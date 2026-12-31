@@ -11,6 +11,7 @@ import { ruleFlow } from './flow.js';
 export const summary = (r) => r.flow.map((s) => s.who.map((w) => w.name).join(s.mode === 'any' ? ' or ' : ' and ')).join(', then ') || 'Nobody has to say yes';
 const picture = (w) => {
   if (w.kind === 'admins') return iconPic('shield', 'h7');
+  if (w.kind === 'managers') return iconPic('folder', 'h6');
   return w.kind === 'team' ? letterPic(w) : avatar(w.name, w.id, 'sm');
 };
 const keyOf = (w) => `${w.kind}:${w.id}`;
@@ -59,10 +60,11 @@ export async function viewRules({ root }) {
 // ------------------------------------------------------------------ making one
 const MOST_LEVELS = 5;
 const LONGEST = [60, 240, 480, 1440, 4320, 10080, 43200, 129600, 525600];
-const ADMINS = { kind: 'admins', id: 0 };
+const ADMINS = { kind: 'admins', id: 0 }, MANAGERS = { kind: 'managers', id: 0 };
 /** What to start from, instead of an empty page. */
 const START = [
   ['An admin', 'shield', [{ mode: 'any', who: [ADMINS] }]],
+  ['A workspace manager', 'folder', [{ mode: 'any', who: [MANAGERS] }]],
   ['Someone, then an admin', 'swap', [{ mode: 'any', who: [] }, { mode: 'any', who: [ADMINS] }]],
   ['Several people, all of them', 'users', [{ mode: 'all', who: [] }]],
   ['Nobody', 'zap', []],
@@ -102,6 +104,7 @@ async function editRule(r) {
   const [everyone, teams] = await Promise.all([api('/users'), api('/teams')]);
   const all = [
     { ...ADMINS, name: 'Admins', sub: `Anyone of ${everyone.filter((u) => u.role === 'admin').length}` },
+    { ...MANAGERS, name: 'Workspace managers', sub: 'Whoever manages a workspace that it is in' },
     ...teams.map((t) => ({ kind: 'team', id: t.id, name: t.name, sub: `Team, anyone of ${t.members.length}` })),
     ...everyone.map((u) => ({ kind: 'user', id: u.id, name: u.name, sub: u.email })),
   ];

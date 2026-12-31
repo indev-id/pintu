@@ -120,8 +120,8 @@ fn save(c: &Connection, agent: i64, agent_name: &str, list: Vec<Resource>) -> Ap
                 for q in waiting {
                     requests::close(c, q, "cancelled")?;
                 }
-                // New people of a project get nothing of it by themselves. Who decides about it stays as it was.
-                c.execute("UPDATE project_resources SET level='', minutes=NULL WHERE resource_id=?", [id])?;
+                // New people of a workspace get nothing of it by themselves. Who decides about it stays as it was.
+                c.execute("UPDATE workspace_resources SET level='', minutes=NULL WHERE resource_id=?", [id])?;
                 c.execute("UPDATE resources SET kind=?, info=?, gone=0 WHERE id=?", (r.kind.as_str(), info, id))?;
                 audit::add(c, &Who::agent(agent_name), "resource.kind", On::Resource(id), format!("{} is now {}. Everyone's access to it ended", r.name, r.kind.as_str()))?;
             }

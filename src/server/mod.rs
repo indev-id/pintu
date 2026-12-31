@@ -9,27 +9,31 @@ mod auth;
 mod crypto;
 mod db;
 mod error;
+mod faces;
 mod grants;
 mod limits;
 mod mail;
+mod mcp;
 mod metrics;
 mod notify;
 mod people;
-mod projects;
+mod workspaces;
 mod recordings;
 mod requests;
 mod resources;
 mod rules;
 mod settings;
 mod slack;
+mod tokens;
+mod tools;
 mod tunnel;
 
 use anyhow::{Context, Result};
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, HeaderValue, Method};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::Router;
 use clap::Subcommand;
 use crypto::Vault;
@@ -80,6 +84,9 @@ pub enum Cmd {
     Backup { file: PathBuf },
     /// Does the server answer? For Docker and the installer.
     Healthcheck,
+    /// Runs SQL from stdin, for the tests and the demo. Each line is a list: the statement, and then its values.
+    #[command(hide = true)]
+    Sql,
 }
 
 /// A connected agent.
@@ -114,6 +121,11 @@ pub struct App {
     pub by_otp: Limiter,
     pub by_code: Limiter,
     pub by_ask: Limiter,
+    /// People that a manager brings in, by who does it, and by that and the address.
+    pub by_invite: Limiter,
+    pub by_letter: Limiter,
+    /// Messages of an AI assistant.
+    pub by_mcp: Limiter,
 }
 
 pub type AppState = Arc<App>;
@@ -125,7 +137,7 @@ impl App {
         std::fs::set_permissions(&opt.data, std::os::unix::fs::PermissionsExt::from_mode(0o700)).with_context(|| format!("{} belongs to someone else", opt.data.display()))?;
         let vault = Vault::open(&opt.data)?;
         audit::init(&vault);
-        let (db, was) = Db::open(&opt.data.join("pintu.db"))?;
+        let (db, was) = Db::open(&opt.data.join("pintu.db"), &vault.file_key(), &|probe| vault.unseal("probe", probe).is_some())?;
         let c = db.direct()?;
         // Since version 5 the end of the audit log has a mark. Only made once, or it would hide what is missing.
         if (1..5).contains(&was) {
@@ -161,6 +173,9 @@ impl App {
             by_otp: Limiter::new(8, Duration::from_secs(600)),
             by_code: Limiter::new(20, Duration::from_secs(3600)),
             by_ask: Limiter::new(30, Duration::from_secs(3600)),
+            by_invite: Limiter::new(100, Duration::from_secs(3600)),
+            by_letter: Limiter::new(3, Duration::from_secs(3600)),
+            by_mcp: Limiter::new(120, Duration::from_secs(60)),
             mailer: Default::default(),
         })
     }
@@ -261,11 +276,48 @@ pub async fn main(opt: Options, cmd: Option<Cmd>) -> Result<()> {
             anyhow::ensure!(!file.exists(), "{} already exists", file.display());
             pintu_client::config::write_private(&file, b"")?;
             app.db.direct()?.execute("VACUUM INTO ?", [file.to_string_lossy()])?;
-            println!("Wrote {}. Also keep {}: without it the secrets inside can't be read.", file.display(), app.opt.data.join("pintu.key").display());
+            println!("Wrote {}. It is encrypted, so also keep {}, in another place: nothing else opens it.", file.display(), app.opt.data.join("pintu.key").display());
             Ok(())
         }
+        Some(Cmd::Sql) => sql(&app),
         Some(Cmd::Healthcheck) => Ok(()),
     }
+}
+
+/// Everything or nothing. Answers with a line for each statement: the rows that it gave, and the number of the last new one.
+fn sql(app: &App) -> Result<()> {
+    use rusqlite::types::{Value, ValueRef};
+    let mut c = app.db.direct()?;
+    let tx = c.transaction()?;
+    for line in std::io::stdin().lines() {
+        let all: Vec<serde_json::Value> = serde_json::from_str(&line?)?;
+        let (Some(statement), values) = (all.first().and_then(|s| s.as_str()), all.iter().skip(1)) else { anyhow::bail!("each line starts with a statement") };
+        let values = values.map(|v| match v {
+            serde_json::Value::Null => Value::Null,
+            serde_json::Value::Bool(b) => Value::Integer(i64::from(*b)),
+            serde_json::Value::Number(n) => n.as_i64().map(Value::Integer).unwrap_or(Value::Real(n.as_f64().unwrap_or(0.0))),
+            serde_json::Value::String(s) => Value::Text(s.clone()),
+            other => Value::Text(other.to_string()),
+        });
+        let mut q = tx.prepare(statement)?;
+        let n = q.column_count();
+        let mut rows = q.query(rusqlite::params_from_iter(values))?;
+        let mut out: Vec<Vec<serde_json::Value>> = vec![];
+        while let Some(r) = rows.next()? {
+            let cell = |i| -> Result<serde_json::Value> {
+                Ok(match r.get_ref(i)? {
+                    ValueRef::Null => serde_json::Value::Null,
+                    ValueRef::Integer(n) => n.into(),
+                    ValueRef::Real(n) => n.into(),
+                    ValueRef::Text(t) => String::from_utf8_lossy(t).into(),
+                    ValueRef::Blob(b) => hex::encode(b).into(),
+                })
+            };
+            out.push((0..n).map(cell).collect::<Result<_>>()?);
+        }
+        println!("{}", serde_json::json!({ "rows": out, "id": tx.last_insert_rowid() }));
+    }
+    Ok(tx.commit()?)
 }
 
 async fn run(app: AppState) -> Result<()> {
@@ -304,6 +356,8 @@ pub fn router(app: AppState) -> Router {
         .route("/auth/password", put(auth::password))
         .route("/auth/sessions", get(auth::sessions))
         .route("/auth/sessions/{id}", delete(auth::end_session))
+        .route("/tokens", get(tokens::list).post(tokens::add))
+        .route("/tokens/{id}", delete(tokens::remove))
         .route("/cli/start", post(auth::cli_start))
         .route("/cli/poll", post(auth::cli_poll))
         .route("/cli/look", post(auth::cli_look))
@@ -337,15 +391,18 @@ pub fn router(app: AppState) -> Router {
         .route("/rules/{id}", put(admin::edit_rule).delete(admin::remove_rule))
         .route("/teams", get(people::teams).post(people::add_team))
         .route("/teams/{id}", put(people::edit_team).delete(people::remove_team))
-        .route("/projects", get(projects::list).post(projects::add))
-        .route("/projects/{id}", get(projects::one).put(projects::edit).delete(projects::remove))
-        .route("/projects/{id}/resources", put(projects::things))
-        .route("/projects/{id}/members", post(projects::add_members))
-        .route("/projects/{id}/members/{user}", delete(projects::remove_member))
-        .route("/progress", get(projects::progress_of_me))
+        .route("/workspaces", get(workspaces::list).post(workspaces::add))
+        .route("/workspaces/{id}", get(workspaces::one).put(workspaces::edit).delete(workspaces::remove))
+        .route("/workspaces/{id}/resources", put(workspaces::things))
+        .route("/workspaces/{id}/members", post(workspaces::add_members))
+        .route("/workspaces/{id}/members/{user}", put(workspaces::edit_member).delete(workspaces::remove_member))
+        .route("/workspaces/{id}/people", post(workspaces::add_people))
+        .route("/workspaces/{id}/invites/{invite}", delete(workspaces::remove_invite))
+        .route("/progress", get(workspaces::progress_of_me))
         .route("/users", get(people::users))
         .route("/users/{id}", put(people::edit_user).delete(people::remove_user))
         .route("/users/{id}/reset", post(people::reset_user))
+        .route("/users/{id}/confirm", post(people::confirm_user))
         .route("/invites", get(people::invites).post(people::invite))
         .route("/invites/{id}", delete(people::remove_invite))
         .route("/settings", get(admin::settings).put(admin::save_settings))
@@ -359,15 +416,29 @@ pub fn router(app: AppState) -> Router {
         .fallback(|| async { AppError::NotFound });
     Router::new()
         .nest("/api", api)
+        .route("/mcp", get(mcp::page).post(mcp::post).fallback(mcp::only_post))
+        // Programs look here for ways to sign in. There are none but a token, and the web page would only confuse them.
+        .route("/.well-known/{*path}", any(|| async { AppError::NotFound }))
         .route("/health", get(|State(app): State<AppState>| async move { app.db.read(|c| Ok(c.query_row("SELECT 1", [], |_| Ok(()))?)).await.map(|_| "ok") }))
         .route("/install.sh", get(assets::installer))
         .route("/download/{file}", get(assets::download))
         .route("/static/{*path}", get(assets::serve))
         .fallback(get(assets::spa))
         .layer(tower_http::compression::CompressionLayer::new())
-        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(DefaultBodyLimit::max(LARGEST))
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
+}
+
+const LARGEST: usize = 256 * 1024;
+/// The same request, with everything in it already here.
+async fn whole(req: Request) -> Result<Request, StatusCode> {
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        return Ok(req);
+    }
+    let (head, body) = req.into_parts();
+    let body = tokio::time::timeout(Duration::from_secs(30), axum::body::to_bytes(body, LARGEST)).await.map_err(|_| StatusCode::REQUEST_TIMEOUT)?;
+    Ok(Request::from_parts(head, body.map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?.into()))
 }
 
 /// Checks and headers that every answer shares.
@@ -386,7 +457,12 @@ async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Respons
             return AppError::no("This came from another website").into_response();
         }
     }
-    let api = req.uri().path().starts_with("/api/");
+    let api = req.uri().path().starts_with("/api/") || req.uri().path() == "/mcp";
+    // First all of it, and only then who sent it. Or someone could start a request, lose their rights, and finish it later.
+    let req = match whole(req).await {
+        Ok(r) => r,
+        Err(status) => return status.into_response(),
+    };
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     let mut set = |k: &'static str, v: &'static str| {

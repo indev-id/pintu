@@ -1,21 +1,21 @@
-// pintu: choosing someone or something. Every person, project and resource looks the same wherever you can pick it.
+// pintu: choosing someone or something. Every person, workspace and resource looks the same wherever you can pick it.
 import { html, raw, $, $$, on, ic, attrs, avatar, hue, dt } from './lib.js';
-import { kindIcon, kindName, plural, people, minutes, letterPic, iconPic } from './common.js';
+import { kindIcon, kindName, plural, people, minutes, letterPic, iconPic, STAGES } from './common.js';
 
 // ------------------------------------------------------------------ dropdowns
 /** One option with a picture and a second line. The styled dropdown in ui.js shows both. */
 export const choice = (value, label, { pic, sub, note, on: chosen = false } = {}) => html`<option ${attrs({ value, 'data-pic': pic || null, 'data-sub': sub || null, 'data-note': note, selected: chosen })}>${label}</option>`;
 const ofUser = (u) => ({ pic: avatar(u.name, u.id, 'sm'), sub: u.email });
 const ofResource = (r) => ({ pic: kindIcon(r), sub: r.agent ? `${kindName(r)}, on ${r.agent}` : kindName(r) });
-const ofProject = (p) => ({ pic: letterPic(p), sub: p.members ? `${people(p.members.length)}, ${plural(p.resources.length, 'resource')}` : '' });
+const ofWorkspace = (p) => ({ pic: letterPic(p), sub: [STAGES[p.stage]?.[0], p.members && `${people(p.members.length)}, ${plural(p.resources.length, 'resource')}`].filter(Boolean).join(', ') });
 export const userChoice = (u, chosen) => choice(u.id, u.name, { ...ofUser(u), on: chosen });
 export const resourceChoice = (r, chosen) => choice(r.id, r.name, { ...ofResource(r), on: chosen });
-export const projectChoice = (p, chosen) => choice(p.id, p.name, { ...ofProject(p), on: chosen });
+export const workspaceChoice = (p, chosen) => choice(p.id, p.name, { ...ofWorkspace(p), on: chosen });
 
 /** The same as choices for a filter: [value, label, note, look]. */
 export const userOptions = (l) => l.map((u) => [u.id, u.name, undefined, ofUser(u)]);
 export const resourceOptions = (l) => l.map((r) => [r.id, r.name, undefined, ofResource(r)]);
-export const projectOptions = (l) => l.map((p) => [p.id, p.name, undefined, ofProject(p)]);
+export const workspaceOptions = (l) => l.map((p) => [p.id, p.name, undefined, ofWorkspace(p)]);
 
 /** The different values of something in a list, with how often each is there: [[value, label, count, look]]. `look` can add a picture. */
 export function each(list, value, label = value, look = () => undefined) {
@@ -34,18 +34,21 @@ const filter = (name, label, of, id, word, more) => {
 };
 export const byUser = (of) => filter('user', 'Everyone', of, (u) => u.id, (u) => u.name, ofUser);
 export const byResource = (of) => filter('resource', 'Everything', of, (r) => r.id, (r) => r.name, ofResource);
-export const byProject = (of) => filter('project', 'Every project', of, (p) => p.id, (p) => p.name, ofProject);
+export const byWorkspace = (of) => filter('workspace', 'Every workspace', of, (p) => p.id, (p) => p.name, ofWorkspace);
 export const byProvider = (of) => filter('provider', 'Every provider', of, (r) => r.brand, kindName, (r) => ({ pic: kindIcon(r) }));
 
 // ------------------------------------------------------------------ cards and pills to choose from
 /** A few choices that need a word of explanation: [value, title, text, picture]. */
 export const tiles = (name, about, list, value) => html`<div class="tiles n${Math.min(list.length, 3)}" role="radiogroup" aria-label="${about}">${list.map(([v, title, text, pic]) => html`<label class="tile"><input type="radio" name="${name}" value="${v}" ${raw(v === value ? 'checked' : '')}>${pic || ''}<span><b>${title}</b>${text ? html`<small>${text}</small>` : ''}</span></label>`)}</div>`;
-const pills = (name, about, list, value) => html`<div class="pills" role="radiogroup" aria-label="${about}">${list.map(([v, label]) => html`<label><input type="radio" name="${name}" value="${v}" ${raw(String(v) === String(value) ? 'checked' : '')}><span>${label}</span></label>`)}</div>`;
+export const pills = (name, about, list, value) => html`<div class="pills" role="radiogroup" aria-label="${about}">${list.map(([v, label]) => html`<label><input type="radio" name="${name}" value="${v}" ${raw(String(v) === String(value) ? 'checked' : '')}><span>${label}</span></label>`)}</div>`;
 
 const LEVELS = { read: ['Look at data, change nothing', 'eye'], write: ['Read, add, change and delete data', 'edit'], schema: ['Also change tables and structure', 'database'], connect: ['Open the port on your computer', 'link'] };
+/** The roles that every cluster has. */
+export const CLUSTER = { view: ['See what runs and read logs, but no secrets', 'eye'], edit: ['Also change and restart things, and read secrets', 'edit'], admin: ['Also decide who else may do what in there', 'shield'] };
 const levelText = (r, level) => {
   if (r.kind === 'ssh') return [`Sign in to the server as ${level}`, 'terminal'];
   if (r.kind === 'logs') return ['Follow and search the lines', 'file'];
+  if (r.kind === 'kubernetes') return CLUSTER[level];
   if (r.kind === 's3') return level === 'write' ? ['Also upload, replace and delete files', 'edit'] : ['List and download files', 'eye'];
   return LEVELS[level] || ['', 'key'];
 };
@@ -81,6 +84,7 @@ const WHY = {
     schema: ['Run a migration', 'Add an index for a slow query', 'Prepare the next release'],
   },
   redis: { read: ['Check why something old is still shown', 'See what uses the memory', 'Look into a stuck queue'], write: ['Clear keys that are stuck', 'Empty the cache after a release', 'Restart a stuck queue'] },
+  kubernetes: { view: ['Look into an error', 'Watch a release', 'Find out why a pod restarts', 'Check what a workload uses'], edit: ['Restart a workload', 'Put a new version live', 'Go back to the last version', 'Change a setting', 'Scale up for a busy day'], admin: ['Set up a new service', 'Change who may do what', 'Move something to this namespace'] },
   logs: { any: ['Look into an error', 'Watch a release', 'Find out what happened to one request', 'Check who did what, and when'] },
   s3: { read: ['Look into what a customer reported', 'Download files for a report', 'Check that a backup is there', 'Check the files after a release'], write: ['Upload files for a release', 'Replace a wrong file', 'Clean up old files', 'Finish an upload that stopped'] },
   tcp: { any: ['Open the tool behind it', 'Check that it answers', 'Look into a connection that fails'] },

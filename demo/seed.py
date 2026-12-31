@@ -54,23 +54,37 @@ say("Waiting for the agents")
 
 def guarded():
     found = anna.do("GET", "/resources")
-    return found if len(found) == 19 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
+    return found if len(found) == 21 and all(r["online"] for r in found) and len(anna.do("GET", "/agents")) == 4 else None
 
 
 found = wait(guarded, 180)
 assert found, "The agents didn't come. See: docker compose -f demo/docker-compose.yml logs web-1"
 res = {r["name"]: r["id"] for r in found}
 
+def give(by, who, name, level, minutes=None, note=""):
+    """Give access, and let everyone else say yes that the rule wants. Tells the number of the access."""
+    request = by.give(user[who], res[name], level, minutes, note)
+    while request and anna.do("GET", f"/requests/{request}")["status"] == "pending":
+        for p in people.values():
+            status, r = p.call("GET", f"/api/requests/{request}")
+            if p.secret and status == 200 and r["can_approve"]:
+                p.approve(request)
+                break
+        else:
+            raise AssertionError(f"Nobody can say yes to request {request}")
+    return max(g["id"] for g in anna.do("GET", "/grants?scope=all") if g["user"]["id"] == user[who])
+
+
 # ---- teams and rules
 
-say("Teams, rules and projects")
+say("Teams, rules and workspaces")
 for name, members in (("Database owners", ["cici", "dewi"]), ("Backend", ["budi", "eko"]), ("Finance", ["gita"]), ("Interns", ["joko"])):
     anna.do("POST", "/teams", {"name": name, "members": [user[m] for m in members]})
 team = {t["name"]: t["id"] for t in anna.do("GET", "/teams")}
 anna.do("PUT", f"/teams/{team['Interns']}", {"name": "Interns of 2026", "members": []})
 anna.do("DELETE", f"/teams/{team['Interns']}")
 
-admins = {"kind": "admins", "id": 0}
+admins, managers = {"kind": "admins", "id": 0}, {"kind": "managers", "id": 0}
 
 
 def person(key):
@@ -101,6 +115,8 @@ levels2, _ = rule("Database owners, then an admin", [one_of(a_team("Database own
 mixed, _ = rule("Changes to tables", [one_of(a_team("Backend"), person("dewi")), all_of(person("cici"), admins)], 4)
 five, _ = rule("Payments, five levels", [
     one_of(a_team("Backend"), person("cici")), one_of(a_team("Finance")), all_of(person("cici"), person("dewi")), one_of(person("hadi")), one_of(admins)], 2)
+runs_it, _ = rule("A manager of the workspace", [one_of(managers)], 8)
+runs_it2, _ = rule("A manager, then an admin", [one_of(managers), one_of(admins)], 4)
 free, _ = rule("Nobody has to approve", [], 1, otp_use=False)
 trusted, _ = rule("On call, also without an end", [one_of(a_team("Database owners"))], 7 * 24, permanent=True, otp_use=False, otp_approve=False, codes=False)
 old, body = rule("Before the audit", [one_of(admins)], 24)
@@ -123,6 +139,8 @@ for name, rules, teams in (
     ("web-1", {"ops": both}, []),
     ("reports-db", {"*": either}, []),
     ("legacy-db", {"*": free}, ["Backend"]),
+    ("shop-dev", {"*": runs_it}, []),
+    ("shop-prod", {"view": runs_it, "edit": runs_it2}, []),
 ):
     anna.do("PUT", f"/resources/{res[name]}", {"rules": rules, "teams": [team[t] for t in teams]})
 
@@ -131,32 +149,41 @@ for name, rules, teams in (
 levels = {r["name"]: [l["name"] for l in r["levels"]] for r in found}
 kept = {r["name"]: {k: r[k] for k in ("name", "steps", "max_minutes", "permanent", "otp_use", "otp_approve", "codes")} for r in anna.do("GET", "/rules")}
 used = {(r["name"], l["name"]): kept[l["rule"]] for r in anna.do("GET", "/resources") for l in r["levels"]}
-history.write("/data/pintu.db", user, res, used, levels, {a_team(n)["id"]: [user[m] for m in ms] for n, ms in (("Database owners", ["cici", "dewi"]), ("Backend", ["budi", "eko"]), ("Finance", ["gita"]))}, [user["anna"], user["hadi"]])
-anna.give(user["joko"], res["orders-db"], "read", 30 * DAY, "Helps with the move")
+history.write("/data", user, res, used, levels, {a_team(n)["id"]: [user[m] for m in ms] for n, ms in (("Database owners", ["cici", "dewi"]), ("Backend", ["budi", "eko"]), ("Finance", ["gita"]))}, [user["anna"], user["hadi"]])
+give(anna, "joko", "orders-db", "read", 30 * DAY, "Helps with the move")
 anna.do("DELETE", f"/users/{user['joko']}")
 
-# ---- projects
+# ---- workspaces
 
 
-def project(name, note, things, members):
-    made = anna.do("POST", "/projects", {"name": name, "note": note})["id"]
+def workspace(name, note, stage, things, members, manager=None):
+    made = anna.do("POST", "/workspaces", {"name": name, "note": note, "stage": stage})["id"]
     if things:
-        anna.do("PUT", f"/projects/{made}/resources", {"resources": [{"id": res[r], "level": level, "minutes": minutes} for r, level, minutes in things]})
+        anna.do("PUT", f"/workspaces/{made}/resources", {"resources": [{"id": res[r], "level": level, "minutes": minutes} for r, level, minutes in things]})
     if members:
-        anna.do("POST", f"/projects/{made}/members", {"users": [user[m] for m in members]})
+        anna.do("POST", f"/workspaces/{made}/members", {"users": [user[m] for m in members]})
+    if manager:
+        anna.do("PUT", f"/workspaces/{made}/members/{user[manager]}", {"manager": True})
     return made
 
 
-webshop = project("Webshop", "Orders, the server and its logs", [("orders-db", "", None), ("web-1", "", None), ("shop-logs", "read", None), ("cache", "read", 7 * DAY)], ["budi", "cici", "eko", "indah", "gita"])
-catalog = project("Catalog", "Products and prices, and who is signed in", [("catalog", "", None), ("sessions", "", None), ("media", "", None)], ["budi", "cici"])
-billing = project("Billing", "", [("billing-db", "", None), ("orders-db", "", None)], ["gita", "eko"])
-empty = project("New shop", "Starts next month", [], [])
-mistake = project("Test", "", [], [])
-anna.do("PUT", f"/projects/{empty}", {"name": "New shop in Bali", "note": "Starts next month"})
-anna.do("DELETE", f"/projects/{webshop}/members/{user['gita']}")
-anna.do("DELETE", f"/projects/{mistake}")
+webshop = workspace("Webshop", "Orders, the server and its logs", "prod", [("shop-prod", "", None), ("orders-db", "", None), ("web-1", "", None), ("shop-logs", "read", None), ("cache", "read", 7 * DAY)], ["budi", "cici", "eko", "indah", "gita"], "cici")
+testing = workspace("Webshop testing", "Try things here before customers see them", "dev", [("shop-dev", "view", None), ("assets", "", None)], ["budi", "eko", "indah"], "eko")
+catalog = workspace("Catalog", "Products and prices, and who is signed in", "", [("catalog", "", None), ("sessions", "", None), ("media", "", None)], ["budi", "cici"])
+billing = workspace("Billing", "", "prod", [("billing-db", "", None), ("orders-db", "", None)], ["gita", "eko"])
+empty = workspace("New shop", "Starts next month", "staging", [], [])
+mistake = workspace("Test", "", "test", [], [])
+anna.do("PUT", f"/workspaces/{empty}", {"name": "New shop in Bali", "note": "Starts next month", "stage": "staging"})
+anna.do("DELETE", f"/workspaces/{webshop}/members/{user['gita']}")
+anna.do("DELETE", f"/workspaces/{mistake}")
+# What a manager does without an admin
+cici.do("POST", f"/workspaces/{webshop}/people", {"emails": ["maya@example.com"]})
+eko.do("POST", f"/workspaces/{testing}/people", {"emails": ["cici@example.com"]})
+# Two who chose their picture. The others have the one that goes with their address
+budi.do("PUT", "/auth/profile", {"name": NAMES["budi"], "face": "capybara"})
+anna.do("PUT", "/auth/profile", {"name": "Anna Wijaya", "face": "shiba"})
 
-invites = {i["email"]: i["link"].split("#")[1] for i in anna.do("POST", "/invites", {"emails": ["fajar@example.com", "lukman@example.com"], "role": "member", "project": webshop})["invited"]}
+invites = {i["email"]: i["link"].split("#")[1] for i in anna.do("POST", "/invites", {"emails": ["fajar@example.com", "lukman@example.com"], "role": "member", "workspace": webshop})["invited"]}
 anna.do("POST", "/invites", {"emails": ["kartika@example.com"], "role": "auditor"})
 anna.do("POST", "/invites", {"emails": ["wrong@example.com"], "role": "member"})
 anna.do("DELETE", f"/invites/{next(i['id'] for i in anna.do('GET', '/invites') if i['email'] == 'wrong@example.com')}")
@@ -195,27 +222,38 @@ ask["locked"] = gita.ask("orders-db", "write", 60, "Order 4710 was paid twice")
 for _ in range(5):
     assert gita.call("POST", f"/api/requests/{ask['locked']}/code", {"code": "00000000"})[0] != 200
 ask["files"] = gita.ask("invoices", "write", 60, "Replace the invoice of order 4711, the amount was wrong")
+ask["manager"] = budi.ask("shop-dev", "admin", 60, "Let the new test robot restart things")
+ask["manager2"] = eko.ask("shop-prod", "edit", 60, "Start two more of the shop for the sale")
+cici.approve(ask["manager2"])
 ask["auto"] = eko.ask("cache", "write", 60, "Clear the page of the grinder")
+
+say("MCP")
+claude = budi.assistant("Claude Code on my laptop", "claude", 90)
+ask["assistant"] = budi.tell(claude, "request_access", resource="media", level="read", how_long="2h", reason="Find the photo of the grinder for the new page")["id"]
+eko.assistant("Codex", "codex", ask=False)
+anna.tell(anna.assistant("Claude Code", "claude", everyone=True), "who_has_access")
 
 # ---- access without asking
 
 say("Access")
-anna.give(user["budi"], res["catalog"], "read", 7 * DAY, "Price check for the sale")
-anna.give(user["budi"], res["mailbox"], "connect", 45, "Find one mail")
-anna.give(user["budi"], res["shop-db"], "write", 30 * DAY, "Try it with DBeaver")
-anna.give(user["budi"], res["invoices"], "read", 30 * DAY, "Try it with a program for files")
-anna.give(user["budi"], res["photos"], "write", 30 * DAY, "Try it with Cyberduck")
-anna.give(user["cici"], res["orders-db"], "read", None, "On call")
-anna.give(user["gita"], res["shop-db"], "read", None, "Counts the stock every week")
-anna.give(user["gita"], res["cache"], "write", 30 * DAY, "Clears pages after a price change")
-anna.give(user["hadi"], res["web-1"], "ops", DAY, "Updates of December")
-hadi.give(user["anna"], res["catalog"], "read", 30 * DAY)
-anna.give(user["eko"], res["legacy-db"], "read", 7 * DAY, "Look up old products")
-anna.give(user["eko"], res["reports-db"], "read", 7 * DAY)
-expired = anna.give(user["gita"], res["mailbox"], "connect", 30, "Only for the letter of the bank")
-revoked = anna.give(user["eko"], res["web-1"], "deploy", 480, "By mistake")
+give(anna, "budi", "catalog", "read", 7 * DAY, "Price check for the sale")
+give(anna, "budi", "mailbox", "connect", 45, "Find one mail")
+give(anna, "budi", "shop-db", "write", 30 * DAY, "Try it with DBeaver")
+give(anna, "budi", "invoices", "read", 30 * DAY, "Try it with a program for files")
+give(anna, "budi", "photos", "write", 30 * DAY, "Try it with Cyberduck")
+give(anna, "budi", "shop-dev", "edit", 30 * DAY, "Try it with kubectl")
+give(eko, "cici", "shop-dev", "edit", 480, "Help with the new checkout")
+give(anna, "cici", "orders-db", "read", None, "On call")
+give(anna, "gita", "shop-db", "read", None, "Counts the stock every week")
+give(anna, "gita", "cache", "write", 30 * DAY, "Clears pages after a price change")
+give(anna, "hadi", "web-1", "ops", DAY, "Updates of December")
+give(hadi, "anna", "catalog", "read", 30 * DAY)
+give(anna, "eko", "legacy-db", "read", 7 * DAY, "Look up old products")
+give(anna, "eko", "reports-db", "read", 7 * DAY)
+expired = give(anna, "gita", "mailbox", "connect", 30, "Only for the letter of the bank")
+revoked = give(anna, "eko", "web-1", "deploy", 480, "By mistake")
 anna.do("POST", f"/grants/{revoked}/revoke")
-returned = anna.give(user["cici"], res["cache"], "read", 480)
+returned = give(anna, "cici", "cache", "read", 480)
 cici.do("POST", f"/grants/{returned}/revoke")
 
 with socket.create_connection(("sessions", 6379)) as s:
@@ -264,11 +302,11 @@ anna.do("DELETE", f"/agents/{next(a['id'] for a in anna.do('GET', '/agents') if 
 say("Waiting for the recordings")
 recordings = sessions.done(doing, anna)
 
-history.age("/data/pintu.db", late=ask["late"], expired_request=ask["expired"], expired_grant=expired)
+history.age("/data", late=ask["late"], expired_request=ask["expired"], expired_grant=expired)
 assert wait(lambda: anna.do("GET", f"/requests/{ask['expired']}")["status"] == "expired", 20)
 
 secrets = {k: p.secret for k, p in people.items() if p.secret and k != "joko"}
-guide = {"requests": ask, "resources": res, "users": user, "recordings": recordings, "projects": {"webshop": webshop, "catalog": catalog, "billing": billing, "empty": empty}, "invite": invites["fajar@example.com"], "reset": reset, "recovery": budi.recovery}
+guide = {"requests": ask, "resources": res, "users": user, "recordings": recordings, "workspaces": {"webshop": webshop, "testing": testing, "catalog": catalog, "billing": billing, "empty": empty}, "invite": invites["fajar@example.com"], "reset": reset, "recovery": budi.recovery}
 (SHARED / "guide.json").write_text(json.dumps(guide))
 (SHARED / "people.json").write_text(json.dumps(secrets))
 say("Ready: http://localhost:3910, and what to look at: http://localhost:3927")

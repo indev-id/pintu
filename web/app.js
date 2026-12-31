@@ -2,12 +2,11 @@
 import { html, raw, $, $$, on, post, api, ApiError, store, logoHtml, loading, toast, avatar, ic, seg, cap } from './lib.js';
 import { menu, closePopup } from './ui.js';
 import { changed, throttle, isBusy } from './live.js';
-import { S, SECTIONS, user, isAdmin, seesAll, whoAmI, page, empty } from './common.js';
+import { S, SECTIONS, user, isAdmin, overseer, seesAll, showLook, know, whoAmI, page, empty } from './common.js';
 import { credit, unreachable, viewLogin, viewSetup, viewJoin, viewEnroll } from './signin.js';
 import { viewHome, viewMine } from './home.js';
-import { viewRequests, viewRequest, viewHistory } from './requests.js';
+import { viewRequest, viewHistory } from './requests.js';
 import { viewResources, viewResource } from './resources.js';
-import { viewProjects, viewProject } from './projects.js';
 import { viewMetrics } from './metrics.js';
 import { viewAccess } from './access.js';
 import { viewRecordings, viewRecording } from './recordings.js';
@@ -18,6 +17,9 @@ import { viewTeam, viewPerson } from './team.js';
 import { viewSettings } from './settings.js';
 import { viewProfile } from './profile.js';
 import { viewCli } from './connect.js';
+import { viewMcp } from './mcp.js';
+import { searchButton, openSearch } from './search.js';
+import { viewWorkspaces, viewWorkspace } from './workspaces.js';
 
 // ------------------------------------------------------------------ theme
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
@@ -28,22 +30,27 @@ document.documentElement.classList.toggle('mini', store.get('pintu-sidebar') ===
 
 // ------------------------------------------------------------------ which page
 const EVERYONE = [
-  ['/resources', viewResources], ['/resources/:id', viewResource], ['/projects', viewProjects], ['/projects/:id', viewProject], ['/requests', viewRequests], ['/requests/history', viewHistory],
-  ['/requests/:id', viewRequest], ['/recordings', viewRecordings], ['/recordings/:id', viewRecording], ['/profile', viewProfile], ['/cli', viewCli],
+  ['/resources/:id', viewResource], ['/workspaces', viewWorkspaces], ['/workspaces/:id', viewWorkspace], ['/requests/history', viewHistory],
+  ['/requests/:id', viewRequest], ['/recordings', viewRecordings], ['/recordings/:id', viewRecording], ['/profile', viewProfile], ['/cli', viewCli], ['/mcp', viewMcp],
 ];
-const OVERSEERS = [['/metrics', viewMetrics], ['/access', viewAccess], ['/audit', viewAudit], ['/rules', viewRules], ['/agents', viewAgents], ['/team', viewTeam], ['/team/:id', viewPerson]];
+/** Only in the admin panel. */
+const OVERSEERS = [['/resources', viewResources], ['/requests', viewHistory], ['/metrics', viewMetrics], ['/access', viewAccess], ['/audit', viewAudit], ['/rules', viewRules], ['/agents', viewAgents], ['/team', viewTeam], ['/team/:id', viewPerson]];
 const ADMINS = [['/settings', viewSettings], ['/agents/new', viewNew], ['/agents/guard', viewGuard], ['/agents/guard/*kind', viewGuardKind]];
-const routes = () => [['/', seesAll() ? viewHome : viewMine], ...EVERYONE, ...(seesAll() ? OVERSEERS : []), ...(isAdmin() ? ADMINS : [])];
+/** The team view has these two on its start page. */
+const onHome = (tab) => (x) => { history.replaceState(history.state, '', `/#${tab}`); return viewMine(x); };
+const TEAM = [['/resources', onHome('request')], ['/requests', onHome('requests')]];
+const routes = () => [['/', seesAll() ? viewHome : viewMine], ...EVERYONE, ...(seesAll() ? OVERSEERS : TEAM), ...(isAdmin() ? ADMINS : [])];
 
 const fits = (part, value) => (part.startsWith(':') ? /^\d+$/.test(value) : part.startsWith('*') ? /^[a-z0-9]+$/.test(value) : part === value);
+const matches = (pattern, b) => { const a = pattern.split('/'); return a.length === b.length && a.every((s, i) => fits(s, b[i])); };
 /** The page for an address, and what the address says: /team/:id takes a number, *kind a word. */
 function match(path) {
-  const b = path.replace(/(.)\/$/, '$1').split('/');
-  for (const [pattern, view] of routes()) {
-    const a = pattern.split('/');
-    if (a.length === b.length && a.every((s, i) => fits(s, b[i]))) return { view, params: Object.fromEntries(a.map((s, i) => [s.slice(1), b[i]]).filter((_, i) => /^[:*]/.test(a[i]))) };
-  }
-  return { view: ({ root }) => { root.innerHTML = String(page(problem('search', 'Not found', 'There is nothing at this address, or it is not for you.'))); }, params: {} };
+  const b = path.replace(/(.)\/$/, '$1').split('/'), found = routes().find(([pattern]) => matches(pattern, b));
+  if (found) return { view: found[1], params: Object.fromEntries(found[0].split('/').map((s, i) => [s, b[i]]).filter(([s]) => /^[:*]/.test(s)).map(([s, v]) => [s.slice(1), v])) };
+  const elsewhere = overseer() && !seesAll() && (user().role === 'admin' ? [...OVERSEERS, ...ADMINS] : OVERSEERS).some(([pattern]) => matches(pattern, b));
+  const what = elsewhere ? empty('shield', 'This is in the admin panel', 'You are in the team view, where people ask, give and connect.', html`<button type="button" class="btn primary" data-look="panel" data-to="${path + location.search}">Open the admin panel</button>`)
+    : problem('search', 'Not found', 'There is nothing at this address, or it is not for you.');
+  return { view: ({ root }) => { root.innerHTML = String(page(what)); }, params: {} };
 }
 const problem = (icon, title, text) => empty(icon, title, text, html`<a class="btn" href="/">Back to the start</a>`);
 
@@ -69,6 +76,8 @@ document.addEventListener('click', (e) => {
 let cleanup = null, turn = 0, goal = null;
 /** Show the page for this address, `y` far down. `moved` says whether someone just came here. */
 async function render(y, moved = true) {
+  // Workspaces were called projects before 0.3, and old messages still link there.
+  if (/^\/projects(\/|$)/.test(location.pathname)) history.replaceState(history.state, '', location.pathname.replace('projects', 'workspaces') + location.search);
   const mine = ++turn;
   goal = y;
   closePopup(); cleanup?.(); cleanup = null;
@@ -119,21 +128,23 @@ function stopEvents() { events?.close(); events = null; clearTimeout(lost); clea
 document.addEventListener('visibilitychange', () => { if (!document.hidden && user()) { startEvents(); changed(); refreshMe(); } });
 
 function paintCount() {
-  const n = S.me.todo || 0, badge = $('#nav-requests .count'), title = $('#view h1')?.textContent;
-  if (badge) { badge.textContent = n > 99 ? '99+' : n || ''; badge.hidden = !n; badge.setAttribute('aria-label', `${n} waiting for you`); }
+  const n = S.me.todo || 0, title = $('#view h1')?.textContent;
+  $$('.todo-n').forEach((x) => { x.textContent = n > 99 ? '99+' : n || ''; x.hidden = !n; x.setAttribute('aria-label', `${n} waiting for you`); });
   document.title = [`${n ? `(${n}) ` : ''}${title || S.me.site_name}`, title && S.me.site_name].filter(Boolean).join(' · ');
 }
 /** Everything that decides how the page around the pages looks. */
-const looks = (me) => [me.user?.id, me.user?.role, me.user?.name, me.user?.two_factor, me.enroll, me.site_name, me.base_url].join('\n');
+const looks = (me) => [me.user?.id, me.user?.role, me.user?.name, me.user?.two_factor, me.enroll, me.site_name, me.base_url, me.manages, JSON.stringify(me.spaces), me.faces?.[me.user?.id]].join('\n');
 /** Who is here and what waits for them. Someone may have changed their role, or signed them out. */
 const refreshMe = throttle(async () => {
-  if (!user()) return true;
+  // A page that comes back into sight asks by itself.
+  if (!user() || document.hidden) return true;
+  if (isBusy(document.body)) return false;
   const me = await api('/me').catch(() => null);
   if (!me || !user()) return true;
   if (!me.user) { signedOut(); return true; }
   const same = looks(me) === looks(S.me);
   if (!same && isBusy(document.body)) return false;
-  S.me = me;
+  know(me);
   if (same) paintCount(); else again();
   return true;
 }, 300);
@@ -151,38 +162,48 @@ addEventListener('pintu:unauthorized', signedOut);
 addEventListener('pintu:again', again);
 
 // ------------------------------------------------------------------ around the page
-/** Members ask, connect and sometimes decide. They get one line on top instead of a sidebar full of things. */
+/** The team view has one line on top. The admin panel has a menu on the side. */
 const simple = () => !seesAll();
+const waits = html`<span class="count todo-n" hidden></span>`;
 function shell() {
-  if ($('.shell')) return;
-  const u = user(), brand = html`<a class="brand" href="/" aria-label="Home">${logoHtml()}</a>`, nav = html`<nav class="nav" aria-label="Main"></nav>`;
+  const now = $('.shell');
+  if (now?.classList.contains('simple') === simple()) return;
+  const u = user(), brand = html`<a class="brand" href="/" aria-label="Home">${logoHtml()}</a>`;
   const account = html`<button class="acct" id="acct" aria-label="Account, ${u.name}" aria-haspopup="menu" aria-expanded="false">${avatar(u.name, u.id)}<span class="who"><b>${u.name}</b><small>${cap(u.role)}</small></span>${ic('updown')}</button>`;
   const main = html`<div class="main"><main id="view"></main>${credit()}</div>`;
-  document.body.innerHTML = String(simple() ? html`<div class="shell simple"><header class="top"><div>${brand}${nav}${account}</div></header>${main}</div>`
-    : html`<div class="shell"><aside class="side"><div class="side-h">${brand}<button type="button" class="icon-btn" data-fold aria-label="Fold the sidebar">${ic('sidebar')}</button></div>${nav}<div class="foot">${account}</div></aside><div class="scrim"></div>${main}</div>`);
+  const panel = overseer() ? html`<button type="button" class="btn to-panel" data-look="panel" title="Set up and look after pintu">${ic('shield')}<span>Admin panel</span></button>` : '';
+  const team = html`<button type="button" class="to-team" data-look="team" title="Ask, give, decide and connect">${ic('swap')}<span>Team view</span>${waits}</button>`;
+  document.body.innerHTML = String(simple() ? html`<div class="shell simple"><header class="top"><div>${brand}${searchButton()}<div class="end">${panel}${account}</div></div></header>${main}</div>`
+    : html`<div class="shell"><aside class="side"><div class="side-h">${brand}<button type="button" class="icon-btn" data-fold aria-label="Fold the sidebar">${ic('sidebar')}</button></div><nav class="nav" aria-label="Main"></nav><div class="foot">${team}${account}</div></aside><div class="scrim"></div>${main}</div>`);
   $('#acct').onclick = (e) => accountMenu(e.currentTarget);
-  if (simple()) return;
+  if (simple()) { $('#search').onclick = openSearch; return; }
   on($('.main'), 'click', '[data-menu]', () => $('.side').classList.add('open'));
   $('.scrim').onclick = () => $('.side').classList.remove('open');
   $('[data-fold]').onclick = () => store.set('pintu-sidebar', document.documentElement.classList.toggle('mini') ? 'mini' : 'full');
 }
+document.addEventListener('keydown', (e) => {
+  if (!$('.shell.simple')) return;
+  const typing = e.target.closest?.('input, textarea, select, [contenteditable]'), k = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k';
+  if (k || (e.key === '/' && !typing)) { e.preventDefault(); openSearch(); }
+});
 function accountMenu(b) {
   const p = menu(b, [
     html`<div class="id"><b>${user().name}</b><small>${user().email}</small></div>`, '-',
-    { label: 'Profile', icon: 'user', href: '/profile' }, { label: 'Connect a computer', icon: 'terminal', href: '/cli' },
+    { label: 'Profile', icon: 'user', href: '/profile' }, { label: 'Connect a computer', icon: 'terminal', href: '/cli' }, { label: 'MCP', icon: 'bot', href: '/mcp' },
+    overseer() ? { label: simple() ? 'Admin panel' : 'Team view', icon: simple() ? 'shield' : 'swap', act: () => showLook(simple() ? 'panel' : 'team') } : null,
     html`<div class="line"><span>Theme</span>${seg('theme', 'Theme', [['light', 'Light'], ['dark', 'Dark'], ['system', 'Auto']], theme())}</div>`, '-',
     { label: 'Sign out', icon: 'logout', act: async () => { await post('/auth/logout'); location.href = '/'; } },
   ], simple() ? {} : { side: 'top', align: 'start', match: true });
   if (p) on(p.el, 'change', '[name=theme]', (_, i) => { store.set('pintu-theme', i.value); applyTheme(); });
 }
 function paintNav() {
+  if (simple()) return;
   const link = (href) => {
     const [, icon, label, h] = SECTIONS.find(([p]) => p === href), at = href === '/' ? location.pathname === '/' : location.pathname.startsWith(href);
-    return html`<a href="${href}" id="nav-${href.slice(1) || 'home'}" title="${label}" class="h${h} ${at ? 'on' : ''}" ${raw(at ? 'aria-current="page"' : '')}>${ic(icon)}<span class="t">${label}</span><span class="count" hidden></span></a>`;
+    return html`<a href="${href}" id="nav-${href.slice(1) || 'home'}" title="${label}" class="h${h} ${at ? 'on' : ''}" ${raw(at ? 'aria-current="page"' : '')}>${ic(icon)}<span class="t">${label}</span></a>`;
   };
   const group = (title, list) => html`<h2><span>${title}</span></h2>${list.map(link)}`;
-  $('.nav').innerHTML = String(simple() ? html`${['/', '/requests'].map(link)}`
-    : html`${['/', '/requests', '/resources', '/projects'].map(link)}${group('Oversight', ['/metrics', '/access', '/recordings', '/audit'])}${group('Setup', ['/rules', '/agents', '/team', ...(isAdmin() ? ['/settings'] : [])])}`);
+  $('.nav').innerHTML = String(html`${['/', '/requests', '/resources', '/workspaces'].map(link)}${group('Oversight', ['/metrics', '/access', '/recordings', '/audit'])}${group('Setup', ['/rules', '/agents', '/team', ...(isAdmin() ? ['/settings'] : [])])}`);
   paintCount();
 }
 

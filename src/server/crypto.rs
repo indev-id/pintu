@@ -7,8 +7,8 @@ use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::path::Path;
 
-/// Encrypts what the database keeps about other systems. The key is a file of its own, so a copy of the database alone
-/// gives nothing away.
+/// The key of this server. It opens the database, and once more what the database keeps about other systems. It is a file
+/// of its own, so a copy of the database alone gives nothing away.
 #[derive(Clone)]
 pub struct Vault([u8; 32]);
 
@@ -19,7 +19,7 @@ impl Vault {
             _ => {
                 let p = data.join("pintu.key");
                 if !p.exists() {
-                    anyhow::ensure!(!data.join("pintu.db").exists(), "{} is missing, and without it the secrets in pintu.db can't be read. Put it back from your backup", p.display());
+                    anyhow::ensure!(!data.join("pintu.db").exists(), "{} is missing, and without it pintu.db can't be read. Put it back from your backup", p.display());
                     pintu_client::config::write_private(&p, hex::encode(pintu_core::random_bytes::<32>()).as_bytes())?;
                 }
                 std::fs::read_to_string(&p).with_context(|| format!("can't read {}", p.display()))?
@@ -27,6 +27,11 @@ impl Vault {
         };
         let key = hex::decode(text.trim()).ok().and_then(|b| b.try_into().ok()).context("the key must be 64 characters of hex. Make one with: openssl rand -hex 32")?;
         Ok(Vault(key))
+    }
+
+    /// For the database file. A key of its own, so that nothing is encrypted twice with the same one.
+    pub fn file_key(&self) -> String {
+        self.mac("file", "pintu.db")
     }
 
     /// `what` ties the secret to its place, so it can't be moved to another one.

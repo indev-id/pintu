@@ -165,7 +165,7 @@ async fn answer(app: &AppState, cmd: &Slash) -> ApiResult<String> {
                 "permanent" => None,
                 t => Some(pintu_core::parse_minutes(t).ok_or_else(|| AppError::bad("Say how long like 30m, 2h or 1d"))?),
             };
-            let new = New { resource: json!(resource), level: level.to_string(), minutes, reason: reason.join(" "), via: "slack" };
+            let new = New { resource: json!(resource), level: level.to_string(), minutes, reason: reason.join(" ") };
             let (id, done) = requests::ask(app, &u, new).await?;
             if !done {
                 return Ok(format!("Asked, as request {id}. If an approver gives you a code, enter it with `/pintu code {id} 12345678`"));

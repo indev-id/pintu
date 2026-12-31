@@ -44,8 +44,21 @@ class Person(Http):
         self.do("POST", f"/requests/{request}/deny", {"note": note})
 
     def give(self, who, resource, level, minutes=None, note=""):
-        self.do("POST", "/grants", {"user_id": who, "resource": resource, "level": level, "minutes": minutes, "permanent": minutes is None, "note": note})
-        return max(g["id"] for g in self.do("GET", "/grants?scope=all") if g["user"]["id"] == who)
+        """The number of a request, if the rule wants others to say yes too."""
+        return self.do("POST", "/grants", {"user_id": who, "resource": resource, "level": level, "minutes": minutes, "permanent": minutes is None, "note": note})["request"]
+
+    # An AI assistant
+
+    def assistant(self, name, app, days=30, ask=True, everyone=False):
+        """A personal token for one."""
+        return self.do("POST", "/tokens", {"name": name, "app": app, "days": days, "ask": ask, "all": everyone})["token"]
+
+    def tell(self, token, tool, **what):
+        """What the assistant with this token does. It is a program, so it has no cookie."""
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": what}}
+        status, answer = Http(URL).call("POST", "/mcp", call, bearer=token)
+        assert status == 200 and not answer["result"]["isError"], (self.key, tool, status, answer)
+        return answer["result"]["structuredContent"]
 
     # The command line
 
